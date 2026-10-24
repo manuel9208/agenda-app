@@ -1,0 +1,40 @@
+@import "tailwindcss";
+
+:root {
+  --color-primario: #111111;
+  --color-secundario: #D4AF37;
+  --color-fondo: #FFFFFF;
+  --fuente-marca: 'Poppins', sans-serif;
+}
+
+@theme {
+  --color-primario: var(--color-primario);
+  --color-secundario: var(--color-secundario);
+  --color-fondo: var(--color-fondo);
+  --font-marca: var(--fuente-marca);
+}
+
+body {
+  margin: 0;
+  font-family: var(--fuente-marca);
+  background-color: var(--color-fondo);
+  -webkit-tap-highlight-color: transparent;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes scaleIn {
+  from { transform: scale(0.95); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+
+.animate-fadeIn {
+  animation: fadeIn 0.2s ease-out;
+}
+
+.animate-scaleIn {
+  animation: scaleIn 0.2s ease-out;
+}
