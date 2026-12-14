@@ -10,6 +10,7 @@ router.get('/mias', verificarToken, citasController.listarMisCitas);
 router.get('/sucursal/:sucursal_id', verificarToken, citasController.listarCitasPorSucursal);
 router.get('/agenda', verificarToken, citasController.listarAgendaGeneral);
 router.put('/:id/estado', verificarToken, citasController.cambiarEstadoCita);
+router.put('/:id/reprogramar', verificarToken, citasController.reprogramarCita);
 router.put('/disponibilidad/toggle', verificarToken, citasController.cambiarDisponibilidad);
 
 module.exports = router;

@@ -3,32 +3,45 @@ const pool = require('../config/db');
 
 const SALT_ROUNDS = 10;
 
-// Cruce de unicidad de teléfono contra la tabla de EMPLEADOS (usuarios)
-async function telefonoExisteEnUsuarios(telefono) {
-  const { rows } = await pool.query('SELECT id FROM usuarios WHERE telefono = $1', [telefono]);
+// Cruce de unicidad de teléfono contra la tabla de EMPLEADOS (usuarios).
+// Ahora acotado por empresa: dos empresas distintas SÍ pueden tener cada
+// una un empleado/cliente con el mismo teléfono (son negocios distintos).
+async function telefonoExisteEnUsuarios(telefono, empresa_id) {
+  const { rows } = await pool.query(
+    'SELECT id FROM usuarios WHERE telefono = $1 AND empresa_id = $2',
+    [telefono, empresa_id]
+  );
   return rows.length > 0;
 }
 
-async function telefonoExisteEnClientes(telefono) {
-  const { rows } = await pool.query('SELECT id FROM clientes WHERE telefono = $1', [telefono]);
+async function telefonoExisteEnClientes(telefono, empresa_id) {
+  const { rows } = await pool.query(
+    'SELECT id FROM clientes WHERE telefono = $1 AND empresa_id = $2',
+    [telefono, empresa_id]
+  );
   return rows.length > 0;
 }
 
-async function registrarCliente({ nombre, telefono, correo, password, fecha_nacimiento }) {
+async function registrarCliente({ nombre, telefono, correo, password, fecha_nacimiento, empresa_id }) {
   if (!nombre || !telefono || !password || !correo) {
     const error = new Error('Nombre, teléfono, correo y contraseña son obligatorios.');
     error.status = 400;
     throw error;
   }
+  if (!empresa_id) {
+    const error = new Error('No se pudo identificar la empresa del registro.');
+    error.status = 400;
+    throw error;
+  }
 
-  const yaExisteComoEmpleado = await telefonoExisteEnUsuarios(telefono);
+  const yaExisteComoEmpleado = await telefonoExisteEnUsuarios(telefono, empresa_id);
   if (yaExisteComoEmpleado) {
     const error = new Error('Este número de teléfono ya está registrado como empleado.');
     error.status = 409;
     throw error;
   }
 
-  const yaExisteComoCliente = await telefonoExisteEnClientes(telefono);
+  const yaExisteComoCliente = await telefonoExisteEnClientes(telefono, empresa_id);
   if (yaExisteComoCliente) {
     const error = new Error('Este número ya está registrado. Intenta iniciar sesión.');
     error.status = 409;
@@ -38,35 +51,38 @@ async function registrarCliente({ nombre, telefono, correo, password, fecha_naci
   const password_hash = await bcrypt.hash(password, SALT_ROUNDS);
 
   const { rows } = await pool.query(
-    `INSERT INTO clientes (nombre, telefono, correo, password_hash, fecha_nacimiento)
-     VALUES ($1, $2, $3, $4, $5)
-     RETURNING id, nombre, telefono, correo, fecha_nacimiento, puntos, activo, created_at`,
-    [nombre, telefono, correo, password_hash, fecha_nacimiento || null]
+    `INSERT INTO clientes (nombre, telefono, correo, password_hash, fecha_nacimiento, empresa_id)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     RETURNING id, nombre, telefono, correo, fecha_nacimiento, puntos, activo, empresa_id, created_at`,
+    [nombre, telefono, correo, password_hash, fecha_nacimiento || null, empresa_id]
   );
 
   return rows[0];
 }
 
-async function obtenerClientePorTelefono(telefono) {
-  const { rows } = await pool.query('SELECT * FROM clientes WHERE telefono = $1', [telefono]);
-  return rows[0] || null;
-}
-
-async function obtenerClientePorId(id) {
+async function obtenerClientePorTelefono(telefono, empresa_id) {
   const { rows } = await pool.query(
-    `SELECT id, nombre, telefono, correo, fecha_nacimiento, puntos, activo, created_at
-     FROM clientes WHERE id = $1`,
-    [id]
+    'SELECT * FROM clientes WHERE telefono = $1 AND empresa_id = $2',
+    [telefono, empresa_id]
   );
   return rows[0] || null;
 }
 
-async function actualizarPerfil(id, { nombre, correo }) {
+async function obtenerClientePorId(id, empresa_id) {
+  const { rows } = await pool.query(
+    `SELECT id, nombre, telefono, correo, fecha_nacimiento, puntos, activo, empresa_id, created_at
+     FROM clientes WHERE id = $1 AND empresa_id = $2`,
+    [id, empresa_id]
+  );
+  return rows[0] || null;
+}
+
+async function actualizarPerfil(id, empresa_id, { nombre, correo }) {
   const { rows } = await pool.query(
     `UPDATE clientes SET nombre = COALESCE($1, nombre), correo = COALESCE($2, correo)
-     WHERE id = $3
-     RETURNING id, nombre, telefono, correo, fecha_nacimiento, puntos, activo, created_at`,
-    [nombre || null, correo || null, id]
+     WHERE id = $3 AND empresa_id = $4
+     RETURNING id, nombre, telefono, correo, fecha_nacimiento, puntos, activo, empresa_id, created_at`,
+    [nombre || null, correo || null, id, empresa_id]
   );
   if (rows.length === 0) {
     const error = new Error('Cliente no encontrado.');
@@ -76,8 +92,11 @@ async function actualizarPerfil(id, { nombre, correo }) {
   return rows[0];
 }
 
-async function cambiarPassword(id, passwordActual, passwordNueva) {
-  const { rows } = await pool.query('SELECT password_hash FROM clientes WHERE id = $1', [id]);
+async function cambiarPassword(id, empresa_id, passwordActual, passwordNueva) {
+  const { rows } = await pool.query(
+    'SELECT password_hash FROM clientes WHERE id = $1 AND empresa_id = $2',
+    [id, empresa_id]
+  );
   if (rows.length === 0) {
     const error = new Error('Cliente no encontrado.');
     error.status = 404;
@@ -98,7 +117,10 @@ async function cambiarPassword(id, passwordActual, passwordNueva) {
   }
 
   const nuevo_hash = await bcrypt.hash(passwordNueva, SALT_ROUNDS);
-  await pool.query('UPDATE clientes SET password_hash = $1 WHERE id = $2', [nuevo_hash, id]);
+  await pool.query(
+    'UPDATE clientes SET password_hash = $1 WHERE id = $2 AND empresa_id = $3',
+    [nuevo_hash, id, empresa_id]
+  );
   return true;
 }
 

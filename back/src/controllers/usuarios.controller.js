@@ -7,6 +7,7 @@ function manejarErroresNegocio(error, res) {
     ROL_INVALIDO: { status: 403, mensaje: 'El rol seleccionado no es válido' },
     JERARQUIA_INSUFICIENTE: { status: 403, mensaje: 'No tienes autoridad suficiente para realizar esta acción sobre este usuario' },
     SUCURSAL_REQUERIDA: { status: 400, mensaje: 'Debes seleccionar una sucursal' },
+    SUCURSAL_INVALIDA: { status: 400, mensaje: 'La sucursal seleccionada no pertenece a tu empresa' },
     PERMISOS_NO_AUTORIZADOS: { status: 403, mensaje: 'No puedes otorgar permisos que tú mismo no posees' },
   };
 
@@ -24,7 +25,10 @@ async function listar(req, res) {
     const esAdminGlobal = req.usuario.rol === 'adminglobal' || req.usuario.permisos?._total === true;
     const filtroSucursal = (esAdminGlobal || req.usuario.rol === 'admin') ? sucursal_id : req.usuario.sucursal_id;
 
-    const empleados = await usuariosService.listarEmpleados({ sucursal_id: filtroSucursal });
+    const empleados = await usuariosService.listarEmpleados({
+      sucursal_id: filtroSucursal,
+      empresa_id: req.usuario.empresa_id,
+    });
     res.json(empleados);
   } catch (error) {
     console.error('❌ Error al listar empleados:', error);
@@ -44,7 +48,7 @@ async function crear(req, res) {
       return res.status(400).json({ error: 'El teléfono debe tener al menos 10 dígitos' });
     }
 
-    const yaExiste = await usuariosService.existeTelefono(telefono.trim());
+    const yaExiste = await usuariosService.existeTelefono(telefono.trim(), req.usuario.empresa_id);
     if (yaExiste) {
       return res.status(409).json({ error: 'Ese número de teléfono ya está registrado en el sistema' });
     }

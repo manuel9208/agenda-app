@@ -9,6 +9,7 @@ const MENSAJES_ERROR = {
   DISPOSITIVO_REQUERIDO: 'No se detectó el identificador de tu dispositivo',
   DISPOSITIVO_NO_VINCULADO: 'Este dispositivo no está vinculado a tu cuenta. Debes vincularlo primero.',
   PIN_INCORRECTO: 'El PIN ingresado es incorrecto',
+  SUCURSAL_INVALIDA: 'La sucursal indicada no pertenece a tu empresa',
 };
 
 async function registrarChecado(req, res) {
@@ -27,7 +28,8 @@ async function registrarChecado(req, res) {
       ...req.body,
       usuario_id,
       sucursal_id,
-      ip
+      ip,
+      empresa_id: req.usuario.empresa_id,
     });
 
     getIO().to(`sucursal_${sucursal_id}`).emit('asistencia_registrada', checado);
@@ -49,7 +51,7 @@ async function registrarChecado(req, res) {
 async function pendientesRevision(req, res) {
   try {
     const { sucursal_id } = req.params;
-    const pendientes = await service.listarPendientesRevision(sucursal_id);
+    const pendientes = await service.listarPendientesRevision(sucursal_id, req.usuario.empresa_id);
     res.json(pendientes);
   } catch (error) {
     console.error('❌ Error al listar pendientes de revisión:', error);
@@ -66,7 +68,7 @@ async function corregir(req, res) {
       return res.status(400).json({ error: 'Debes indicar la fecha y hora real de salida' });
     }
 
-    const resultado = await service.corregirSalidaOlvidada(id, { fecha_hora_salida, nota }, req.usuario.id);
+    const resultado = await service.corregirSalidaOlvidada(id, req.usuario.empresa_id, { fecha_hora_salida, nota }, req.usuario.id);
     if (!resultado) return res.status(404).json({ error: 'Registro de asistencia no encontrado' });
 
     res.json(resultado);
@@ -79,7 +81,7 @@ async function corregir(req, res) {
 async function misAsistencias(req, res) {
   try {
     const { desde, hasta } = req.query;
-    const registros = await service.listarPorUsuario(req.usuario.id, { desde, hasta });
+    const registros = await service.listarPorUsuario(req.usuario.id, req.usuario.empresa_id, { desde, hasta });
     res.json(registros);
   } catch (error) {
     console.error('❌ Error al listar mis asistencias:', error);

@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { obtenerMisCitas, cambiarEstadoCita } from '../../services/citasService';
 import useSocket from '../../hooks/useSocket';
 import { useAuth } from '../../context/AuthContext';
@@ -34,6 +34,9 @@ export default function MisCitasCliente() {
   const [alerta, setAlerta] = useState({ visible: false, tipo: 'info', mensaje: '' });
   const [confirmacion, setConfirmacion] = useState({ visible: false, cita: null, procesando: false });
 
+  const citasRef = useRef(citas);
+  citasRef.current = citas;
+
   const cargarCitas = useCallback(async () => {
     setCargando(true);
     try {
@@ -51,6 +54,13 @@ export default function MisCitasCliente() {
 
   useSocket({
     'cita:actualizada': (citaActualizada) => {
+      const previa = citasRef.current.find((c) => c.id === citaActualizada.id);
+      if (!previa) return;
+      // Si la sucursal la cambió de atendiente, se recarga para mostrar el nombre correcto.
+      if (previa.barbero_id !== citaActualizada.barbero_id) {
+        cargarCitas();
+        return;
+      }
       setCitas((prev) => prev.map((c) => (c.id === citaActualizada.id ? { ...c, ...citaActualizada } : c)));
     },
     'cita:nueva': (citaNueva) => {
@@ -117,6 +127,11 @@ export default function MisCitasCliente() {
                     </button>
                   )}
                 </div>
+                {puedeCancelar && (
+                  <p className="text-[11px] text-gray-400 mt-2">
+                    ¿Necesitas cambiar el horario? Comunícate con la sucursal.
+                  </p>
+                )}
               </div>
             );
           })

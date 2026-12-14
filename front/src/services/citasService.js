@@ -35,6 +35,12 @@ export async function cambiarEstadoCita(id, estado) {
   return data.cita;
 }
 
+// Solo manda los 2 campos que el backend acepta para mover una cita.
+export async function reprogramarCita(id, { fecha_hora_inicio, barbero_id } = {}) {
+  const { data } = await api.put(`/citas/${id}/reprogramar`, { fecha_hora_inicio, barbero_id });
+  return data.cita;
+}
+
 export async function toggleDisponibilidad(disponible) {
   const { data } = await api.put('/citas/disponibilidad/toggle', { disponible });
   return data.usuario;

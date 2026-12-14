@@ -1,15 +1,16 @@
 const pool = require('../config/db');
 const bcrypt = require('bcryptjs');
 
-// Busca por teléfono en EMPLEADOS primero, luego en CLIENTES
-async function buscarPorTelefono(telefono) {
+// Busca por teléfono en EMPLEADOS primero, luego en CLIENTES.
+// SIEMPRE acotado a una empresa (telefono es único por empresa, no global).
+async function buscarPorTelefono(telefono, empresa_id) {
   const usuarioQuery = await pool.query(
     `SELECT u.id, u.nombre, u.telefono, u.password_hash, u.permisos,
-            u.sucursal_id, u.activo, r.clave AS rol, r.nivel_jerarquico
+            u.sucursal_id, u.empresa_id, u.activo, r.clave AS rol, r.nivel_jerarquico
      FROM usuarios u
      JOIN roles r ON r.id = u.rol_id
-     WHERE u.telefono = $1`,
-    [telefono]
+     WHERE u.telefono = $1 AND u.empresa_id = $2`,
+    [telefono, empresa_id]
   );
 
   if (usuarioQuery.rows.length > 0) {
@@ -17,9 +18,9 @@ async function buscarPorTelefono(telefono) {
   }
 
   const clienteQuery = await pool.query(
-    `SELECT id, nombre, telefono, password_hash, activo
-     FROM clientes WHERE telefono = $1`,
-    [telefono]
+    `SELECT id, nombre, telefono, password_hash, activo, empresa_id
+     FROM clientes WHERE telefono = $1 AND empresa_id = $2`,
+    [telefono, empresa_id]
   );
 
   if (clienteQuery.rows.length > 0) {
@@ -32,15 +33,16 @@ async function buscarPorTelefono(telefono) {
   return null;
 }
 
-// Alternativa: login por usuario_login (solo aplica a empleados)
-async function buscarPorUsuarioLogin(usuario_login) {
+// Alternativa: login por usuario_login (solo aplica a empleados).
+// También acotado a la empresa correspondiente.
+async function buscarPorUsuarioLogin(usuario_login, empresa_id) {
   const result = await pool.query(
     `SELECT u.id, u.nombre, u.telefono, u.password_hash, u.permisos,
-            u.sucursal_id, u.activo, r.clave AS rol, r.nivel_jerarquico
+            u.sucursal_id, u.empresa_id, u.activo, r.clave AS rol, r.nivel_jerarquico
      FROM usuarios u
      JOIN roles r ON r.id = u.rol_id
-     WHERE u.usuario_login = $1`,
-    [usuario_login]
+     WHERE u.usuario_login = $1 AND u.empresa_id = $2`,
+    [usuario_login, empresa_id]
   );
   if (result.rows.length > 0) {
     return { tipo: 'empleado', data: result.rows[0] };
@@ -48,11 +50,11 @@ async function buscarPorUsuarioLogin(usuario_login) {
   return null;
 }
 
-async function validarCredenciales({ identificador, password }) {
-  let encontrado = await buscarPorTelefono(identificador);
+async function validarCredenciales({ identificador, password, empresa_id }) {
+  let encontrado = await buscarPorTelefono(identificador, empresa_id);
 
   if (!encontrado) {
-    encontrado = await buscarPorUsuarioLogin(identificador);
+    encontrado = await buscarPorUsuarioLogin(identificador, empresa_id);
   }
 
   if (!encontrado) {
@@ -88,6 +90,7 @@ async function validarCredenciales({ identificador, password }) {
       rol: data.rol,
       nivel_jerarquico: data.nivel_jerarquico,
       sucursal_id: data.sucursal_id || null,
+      empresa_id: data.empresa_id,
       permisos: permisosFinales
     }
   };

@@ -1,7 +1,8 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import useSocket from '../../hooks/useSocket';
-import { obtenerAgendaGeneral, obtenerBarberosPorSucursal, cambiarEstadoCita } from '../../services/citasService';
+import { obtenerAgendaGeneral, obtenerBarberosPorSucursal, cambiarEstadoCita, reprogramarCita } from '../../services/citasService';
+import ModalMoverCita from '../shared/ModalMoverCita';
 import { obtenerSucursalesPublico } from '../../services/sucursalesPublicoService';
 import TarjetaCita from '../empleado/TarjetaCita';
 import FiltroMultiSelect from './agenda/FiltroMultiSelect';
@@ -80,6 +81,10 @@ export default function AgendaAdmin() {
 
   const [alerta, setAlerta] = useState({ visible: false, tipo: 'info', mensaje: '' });
   const [confirmacion, setConfirmacion] = useState({ visible: false, cita: null, procesando: false });
+  const [mover, setMover] = useState({ visible: false, cita: null, procesando: false });
+
+  const citasRef = useRef(citas);
+  citasRef.current = citas;
 
   useEffect(() => {
     if (esGerente) return;
@@ -133,9 +138,32 @@ export default function AgendaAdmin() {
   useSocket({
     'cita:nueva': () => cargarCitas(),
     'cita:actualizada': (citaActualizada) => {
+      const previa = citasRef.current.find((c) => c.id === citaActualizada.id);
+      if (!previa) return;
+      // Si se movió (otra hora u otro atendiente) se recarga para traer nombres y orden correctos.
+      if (
+        previa.barbero_id !== citaActualizada.barbero_id ||
+        previa.fecha_hora_inicio !== citaActualizada.fecha_hora_inicio
+      ) {
+        cargarCitas();
+        return;
+      }
       setCitas((prev) => prev.map((c) => (c.id === citaActualizada.id ? { ...c, ...citaActualizada } : c)));
     },
   });
+
+  async function handleMover(datos) {
+    setMover((prev) => ({ ...prev, procesando: true }));
+    try {
+      await reprogramarCita(mover.cita.id, datos);
+      setMover({ visible: false, cita: null, procesando: false });
+      await cargarCitas();
+      setAlerta({ visible: true, tipo: 'exito', mensaje: 'La cita se movió correctamente.' });
+    } catch (error) {
+      setAlerta({ visible: true, tipo: 'error', mensaje: error.response?.data?.error || 'No se pudo mover la cita.' });
+      setMover((prev) => ({ ...prev, procesando: false }));
+    }
+  }
 
   async function handleConfirmar(cita) {
     try {
@@ -265,10 +293,20 @@ export default function AgendaAdmin() {
               onConfirmar={handleConfirmar}
               onCompletar={handleCompletar}
               onCancelar={pedirCancelacion}
+              onMover={(c) => setMover({ visible: true, cita: c, procesando: false })}
             />
           ))
         )}
       </div>
+
+      <ModalMoverCita
+        visible={mover.visible}
+        cita={mover.cita}
+        permitirCambiarAtendiente
+        cargando={mover.procesando}
+        onCerrar={() => setMover({ visible: false, cita: null, procesando: false })}
+        onGuardar={handleMover}
+      />
 
       <AlertaModal
         visible={alerta.visible}

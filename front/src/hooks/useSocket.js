@@ -5,6 +5,8 @@ const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
 // El backend expone sockets en la raíz del servidor, no bajo /api.
 const SOCKET_URL = API_URL.replace(/\/api\/?$/, '');
 
+const EMPRESA_SLUG = import.meta.env.VITE_EMPRESA_SLUG;
+
 let socketSingleton = null;
 
 function obtenerSocket() {
@@ -12,9 +14,22 @@ function obtenerSocket() {
     socketSingleton = io(SOCKET_URL, {
       autoConnect: true,
       transports: ['websocket', 'polling'],
+      // Se evalúa en cada (re)conexión: siempre manda el token vigente.
+      auth: (cb) =>
+        cb({
+          token: localStorage.getItem('agenda_token') || undefined,
+          slug: EMPRESA_SLUG,
+        }),
     });
   }
   return socketSingleton;
+}
+
+// Llamar al iniciar o cerrar sesión para que el servidor reasigne las salas.
+export function reconectarSocket() {
+  if (!socketSingleton) return;
+  socketSingleton.disconnect();
+  socketSingleton.connect();
 }
 
 // Uso: useSocket({ 'cita:nueva': (cita) => {...}, 'cita:actualizada': (cita) => {...} })

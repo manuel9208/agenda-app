@@ -1,17 +1,35 @@
 const pool = require('../config/db');
 
-async function obtenerPorSucursal(sucursal_id) {
+// Valida que la sucursal pertenezca a la empresa del solicitante.
+// Blinda contra el patrón "ownership sin validar": sin esto, cualquiera
+// podría leer/editar la configuración de asistencia de otra empresa
+// con solo adivinar un sucursal_id.
+async function sucursalPerteneceAEmpresa(sucursal_id, empresa_id) {
   const { rows } = await pool.query(
-    `SELECT * FROM configuracion_asistencia WHERE sucursal_id = $1`,
-    [sucursal_id]
+    'SELECT id FROM sucursales WHERE id = $1 AND empresa_id = $2',
+    [sucursal_id, empresa_id]
+  );
+  return rows.length > 0;
+}
+
+async function obtenerPorSucursal(sucursal_id, empresa_id) {
+  const perteneceAEmpresa = await sucursalPerteneceAEmpresa(sucursal_id, empresa_id);
+  if (!perteneceAEmpresa) {
+    const error = new Error('SUCURSAL_INVALIDA');
+    throw error;
+  }
+
+  const { rows } = await pool.query(
+    `SELECT * FROM configuracion_asistencia WHERE sucursal_id = $1 AND empresa_id = $2`,
+    [sucursal_id, empresa_id]
   );
 
   if (rows.length === 0) {
     // Si por algún motivo no existe (ej. sucursal creada antes de este módulo),
     // la creamos al vuelo con los defaults.
     const { rows: nuevas } = await pool.query(
-      `INSERT INTO configuracion_asistencia (sucursal_id) VALUES ($1) RETURNING *`,
-      [sucursal_id]
+      `INSERT INTO configuracion_asistencia (sucursal_id, empresa_id) VALUES ($1, $2) RETURNING *`,
+      [sucursal_id, empresa_id]
     );
     return nuevas[0];
   }
@@ -19,8 +37,8 @@ async function obtenerPorSucursal(sucursal_id) {
   return rows[0];
 }
 
-async function actualizar(sucursal_id, datos) {
-  const actual = await obtenerPorSucursal(sucursal_id);
+async function actualizar(sucursal_id, empresa_id, datos) {
+  const actual = await obtenerPorSucursal(sucursal_id, empresa_id);
 
   const {
     metodo_huella_estacion_habilitado = actual.metodo_huella_estacion_habilitado,
@@ -49,7 +67,7 @@ async function actualizar(sucursal_id, datos) {
         margen_horas_salida_olvidada = $7,
         tipos_checado_habilitados = $8,
         actualizado_en = NOW()
-     WHERE sucursal_id = $9
+     WHERE sucursal_id = $9 AND empresa_id = $10
      RETURNING *`,
     [
       metodo_huella_estacion_habilitado,
@@ -60,7 +78,8 @@ async function actualizar(sucursal_id, datos) {
       ip_fija_sucursal,
       margen_horas_salida_olvidada,
       JSON.stringify(tipos_checado_habilitados),
-      sucursal_id
+      sucursal_id,
+      empresa_id
     ]
   );
 

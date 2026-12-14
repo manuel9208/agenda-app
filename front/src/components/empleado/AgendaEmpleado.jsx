@@ -1,7 +1,8 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import useSocket from '../../hooks/useSocket';
-import { obtenerMisCitas, cambiarEstadoCita, toggleDisponibilidad } from '../../services/citasService';
+import { obtenerMisCitas, cambiarEstadoCita, toggleDisponibilidad, reprogramarCita } from '../../services/citasService';
+import ModalMoverCita from '../shared/ModalMoverCita';
 import { crearBloqueo, obtenerMisBloqueos, eliminarBloqueoService } from '../../services/bloqueosService';
 import TarjetaCita from './TarjetaCita';
 import TarjetaBloqueo from './TarjetaBloqueo';
@@ -36,6 +37,10 @@ export default function AgendaEmpleado() {
 
   const [alerta, setAlerta] = useState({ visible: false, tipo: 'info', mensaje: '' });
   const [confirmacion, setConfirmacion] = useState({ visible: false, tipo: null, item: null, procesando: false });
+  const [mover, setMover] = useState({ visible: false, cita: null, procesando: false });
+
+  const citasRef = useRef(citas);
+  citasRef.current = citas;
 
   const cargarAgenda = useCallback(async () => {
     setCargando(true);
@@ -65,6 +70,16 @@ export default function AgendaEmpleado() {
       if (citaNueva.barbero_id === usuario?.id) cargarAgenda();
     },
     'cita:actualizada': (citaActualizada) => {
+      // Si la pasaron a otro atendiente, desaparece de mi agenda.
+      if (citaActualizada.barbero_id !== usuario?.id) {
+        setCitas((prev) => prev.filter((c) => c.id !== citaActualizada.id));
+        return;
+      }
+      const previa = citasRef.current.find((c) => c.id === citaActualizada.id);
+      if (!previa || previa.fecha_hora_inicio !== citaActualizada.fecha_hora_inicio) {
+        cargarAgenda();
+        return;
+      }
       setCitas((prev) => prev.map((c) => (c.id === citaActualizada.id ? { ...c, ...citaActualizada } : c)));
     },
     'bloqueo:nuevo': (bloqueoNuevo) => {
@@ -106,6 +121,19 @@ export default function AgendaEmpleado() {
       setCitas((prev) => prev.map((c) => (c.id === cita.id ? { ...c, estado: 'completada' } : c)));
     } catch (error) {
       setAlerta({ visible: true, tipo: 'error', mensaje: error.response?.data?.error || 'No se pudo completar la cita.' });
+    }
+  }
+
+  async function handleMover(datos) {
+    setMover((prev) => ({ ...prev, procesando: true }));
+    try {
+      await reprogramarCita(mover.cita.id, datos);
+      setMover({ visible: false, cita: null, procesando: false });
+      cargarAgenda();
+      setAlerta({ visible: true, tipo: 'exito', mensaje: 'La cita se movió correctamente.' });
+    } catch (error) {
+      setAlerta({ visible: true, tipo: 'error', mensaje: error.response?.data?.error || 'No se pudo mover la cita.' });
+      setMover((prev) => ({ ...prev, procesando: false }));
     }
   }
 
@@ -269,6 +297,7 @@ export default function AgendaEmpleado() {
                 onConfirmar={handleConfirmar}
                 onCompletar={handleCompletar}
                 onCancelar={pedirCancelacionCita}
+                onMover={(c) => setMover({ visible: true, cita: c, procesando: false })}
               />
             ) : (
               <TarjetaBloqueo
@@ -280,6 +309,14 @@ export default function AgendaEmpleado() {
           )
         )}
       </main>
+
+      <ModalMoverCita
+        visible={mover.visible}
+        cita={mover.cita}
+        cargando={mover.procesando}
+        onCerrar={() => setMover({ visible: false, cita: null, procesando: false })}
+        onGuardar={handleMover}
+      />
 
       <ModalBloqueoAgenda
         visible={modalBloqueoVisible}

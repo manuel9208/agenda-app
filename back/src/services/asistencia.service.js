@@ -46,13 +46,13 @@ async function validarUbicacion(config, sucursal, { latitud, longitud, ip }) {
 // Se calcula automáticamente a partir de horarios_empleados, sin
 // necesitar ningún flag manual de "es nocturno" por empleado.
 // -----------------------------------------------------------------
-async function calcularLimiteSalida(usuario_id, fechaEntrada, margenHoras) {
+async function calcularLimiteSalida(usuario_id, empresa_id, fechaEntrada, margenHoras) {
   const diaSemana = fechaEntrada.getDay(); // 0=domingo...6=sábado
 
   const { rows } = await pool.query(
     `SELECT hora_entrada, hora_salida FROM horarios_empleados
-     WHERE usuario_id = $1 AND dia_semana = $2`,
-    [usuario_id, diaSemana]
+     WHERE usuario_id = $1 AND empresa_id = $2 AND dia_semana = $3`,
+    [usuario_id, empresa_id, diaSemana]
   );
 
   if (rows.length === 0) {
@@ -77,18 +77,18 @@ async function calcularLimiteSalida(usuario_id, fechaEntrada, margenHoras) {
   return new Date(salidaProgramada.getTime() + margenHoras * 60 * 60 * 1000);
 }
 
-async function obtenerUltimoChecado(usuario_id) {
+async function obtenerUltimoChecado(usuario_id, empresa_id) {
   const { rows } = await pool.query(
-    `SELECT * FROM asistencias WHERE usuario_id = $1 ORDER BY fecha_hora DESC LIMIT 1`,
-    [usuario_id]
+    `SELECT * FROM asistencias WHERE usuario_id = $1 AND empresa_id = $2 ORDER BY fecha_hora DESC LIMIT 1`,
+    [usuario_id, empresa_id]
   );
   return rows[0] || null;
 }
 
-async function marcarComoSalidaOlvidada(asistenciaId) {
+async function marcarComoSalidaOlvidada(asistenciaId, empresa_id) {
   await pool.query(
-    `UPDATE asistencias SET salida_olvidada = TRUE WHERE id = $1`,
-    [asistenciaId]
+    `UPDATE asistencias SET salida_olvidada = TRUE WHERE id = $1 AND empresa_id = $2`,
+    [asistenciaId, empresa_id]
   );
 }
 
@@ -98,9 +98,9 @@ async function marcarComoSalidaOlvidada(asistenciaId) {
 async function registrarChecado({
   usuario_id, sucursal_id, tipo_checado, metodo_usado,
   estacion_id, identificador_dispositivo,
-  latitud, longitud, ip, pin
+  latitud, longitud, ip, pin, empresa_id
 }) {
-  const config = await configuracionAsistenciaService.obtenerPorSucursal(sucursal_id);
+  const config = await configuracionAsistenciaService.obtenerPorSucursal(sucursal_id, empresa_id);
 
   const metodosHabilitados = {
     huella_estacion: config.metodo_huella_estacion_habilitado,
@@ -120,22 +120,23 @@ async function registrarChecado({
 
   // Huella en estación física: NO requiere vínculo de dispositivo
   // (la huella en sí ya evita la suplantación), pero SÍ requiere
-  // una estación válida y activa.
+  // una estación válida, activa Y de la misma empresa.
   if (metodo_usado === 'huella_estacion') {
     if (!estacion_id) throw new Error('ESTACION_REQUERIDA');
     const { rows } = await pool.query(
-      `SELECT * FROM estaciones_checado WHERE id = $1 AND activo = TRUE`,
-      [estacion_id]
+      `SELECT * FROM estaciones_checado WHERE id = $1 AND empresa_id = $2 AND activo = TRUE`,
+      [estacion_id, empresa_id]
     );
     if (rows.length === 0) throw new Error('ESTACION_INVALIDA');
   }
 
   // PIN y WebAuthn móvil: SÍ requieren dispositivo vinculado al usuario,
-  // y ese dispositivo debe pertenecer exclusivamente a él.
+  // y ese dispositivo debe pertenecer exclusivamente a él, DENTRO de la
+  // misma empresa.
   if (metodo_usado === 'pin' || metodo_usado === 'webauthn_movil') {
     if (!identificador_dispositivo) throw new Error('DISPOSITIVO_REQUERIDO');
 
-    const vinculo = await dispositivosService.obtenerPorIdentificador(identificador_dispositivo, metodo_usado);
+    const vinculo = await dispositivosService.obtenerPorIdentificador(identificador_dispositivo, metodo_usado, empresa_id);
     if (!vinculo || vinculo.usuario_id !== Number(usuario_id)) {
       throw new Error('DISPOSITIVO_NO_VINCULADO');
     }
@@ -149,8 +150,14 @@ async function registrarChecado({
   }
 
   // Validación de ubicación (estricta, según modo configurado)
-  const sucursalResult = await pool.query('SELECT id, latitud, longitud FROM sucursales WHERE id = $1', [sucursal_id]);
+  const sucursalResult = await pool.query(
+    'SELECT id, latitud, longitud FROM sucursales WHERE id = $1 AND empresa_id = $2',
+    [sucursal_id, empresa_id]
+  );
   const sucursal = sucursalResult.rows[0];
+  if (!sucursal) {
+    throw new Error('SUCURSAL_INVALIDA');
+  }
 
   const resultadoUbicacion = await validarUbicacion(config, sucursal, { latitud, longitud, ip });
   if (!resultadoUbicacion.ok) {
@@ -162,11 +169,11 @@ async function registrarChecado({
   // Si es un checado de "entrada", revisamos si la entrada anterior
   // (sin salida) ya pasó su límite -> se marca como salida olvidada.
   if (tipo_checado === 'entrada') {
-    const ultimo = await obtenerUltimoChecado(usuario_id);
+    const ultimo = await obtenerUltimoChecado(usuario_id, empresa_id);
     if (ultimo && ultimo.tipo_checado === 'entrada') {
-      const limite = await calcularLimiteSalida(usuario_id, new Date(ultimo.fecha_hora), config.margen_horas_salida_olvidada);
+      const limite = await calcularLimiteSalida(usuario_id, empresa_id, new Date(ultimo.fecha_hora), config.margen_horas_salida_olvidada);
       if (new Date() > limite) {
-        await marcarComoSalidaOlvidada(ultimo.id);
+        await marcarComoSalidaOlvidada(ultimo.id, empresa_id);
       }
     }
   }
@@ -174,52 +181,52 @@ async function registrarChecado({
   const { rows } = await pool.query(
     `INSERT INTO asistencias
         (usuario_id, sucursal_id, tipo_checado, metodo_usado, estacion_id, dispositivo_id,
-         latitud, longitud, ip_detectada, validacion_ubicacion_ok)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         latitud, longitud, ip_detectada, validacion_ubicacion_ok, empresa_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
      RETURNING *`,
     [usuario_id, sucursal_id, tipo_checado, metodo_usado, estacion_id || null, dispositivo_id,
-     latitud || null, longitud || null, ip || null, true]
+     latitud || null, longitud || null, ip || null, true, empresa_id]
   );
 
   return rows[0];
 }
 
-async function listarPendientesRevision(sucursal_id) {
+async function listarPendientesRevision(sucursal_id, empresa_id) {
   const { rows } = await pool.query(
     `SELECT a.*, u.nombre AS usuario_nombre
      FROM asistencias a
      JOIN usuarios u ON u.id = a.usuario_id
-     WHERE a.sucursal_id = $1 AND a.salida_olvidada = TRUE AND a.corregido_en IS NULL
+     WHERE a.sucursal_id = $1 AND a.empresa_id = $2 AND a.salida_olvidada = TRUE AND a.corregido_en IS NULL
      ORDER BY a.fecha_hora DESC`,
-    [sucursal_id]
+    [sucursal_id, empresa_id]
   );
   return rows;
 }
 
-async function corregirSalidaOlvidada(id, { fecha_hora_salida, nota }, corregido_por) {
+async function corregirSalidaOlvidada(id, empresa_id, { fecha_hora_salida, nota }, corregido_por) {
   const { rows } = await pool.query(
     `UPDATE asistencias
      SET corregido_por = $1, corregido_en = NOW(), nota_correccion = $2
-     WHERE id = $3
+     WHERE id = $3 AND empresa_id = $4
      RETURNING *`,
-    [corregido_por, nota || null, id]
+    [corregido_por, nota || null, id, empresa_id]
   );
 
   if (rows.length === 0) return null;
 
   const original = rows[0];
   const salidaManual = await pool.query(
-    `INSERT INTO asistencias (usuario_id, sucursal_id, tipo_checado, metodo_usado, fecha_hora, validacion_ubicacion_ok, corregido_por, corregido_en, nota_correccion)
-     VALUES ($1, $2, 'salida', 'correccion_manual', $3, TRUE, $4, NOW(), $5)
+    `INSERT INTO asistencias (usuario_id, sucursal_id, tipo_checado, metodo_usado, fecha_hora, validacion_ubicacion_ok, corregido_por, corregido_en, nota_correccion, empresa_id)
+     VALUES ($1, $2, 'salida', 'correccion_manual', $3, TRUE, $4, NOW(), $5, $6)
      RETURNING *`,
-    [original.usuario_id, original.sucursal_id, fecha_hora_salida, corregido_por, nota || 'Corrección manual de salida olvidada']
+    [original.usuario_id, original.sucursal_id, fecha_hora_salida, corregido_por, nota || 'Corrección manual de salida olvidada', empresa_id]
   );
 
   return { original, salidaManual: salidaManual.rows[0] };
 }
 
-async function listarPorUsuario(usuario_id, { desde, hasta } = {}) {
-  const params = [usuario_id];
+async function listarPorUsuario(usuario_id, empresa_id, { desde, hasta } = {}) {
+  const params = [usuario_id, empresa_id];
   let condicionFechas = '';
 
   if (desde) {
@@ -232,7 +239,7 @@ async function listarPorUsuario(usuario_id, { desde, hasta } = {}) {
   }
 
   const { rows } = await pool.query(
-    `SELECT * FROM asistencias WHERE usuario_id = $1 ${condicionFechas} ORDER BY fecha_hora DESC`,
+    `SELECT * FROM asistencias WHERE usuario_id = $1 AND empresa_id = $2 ${condicionFechas} ORDER BY fecha_hora DESC`,
     params
   );
   return rows;

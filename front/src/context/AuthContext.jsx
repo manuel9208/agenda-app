@@ -1,5 +1,6 @@
 import { createContext, useContext, useState } from 'react';
 import api from '../services/api';
+import { reconectarSocket } from '../hooks/useSocket';
 
 const AuthContext = createContext();
 
@@ -15,6 +16,7 @@ export function AuthProvider({ children }) {
     localStorage.setItem('agenda_token', token);
     localStorage.setItem('agenda_usuario', JSON.stringify(usuarioCompleto));
     setUsuario(usuarioCompleto);
+    reconectarSocket();
   }
 
   const login = async (identificador, password) => {
@@ -108,6 +110,7 @@ export function AuthProvider({ children }) {
     localStorage.removeItem('agenda_token');
     localStorage.removeItem('agenda_usuario');
     setUsuario(null);
+    reconectarSocket();
   };
 
   const tienePermiso = (clave) => {

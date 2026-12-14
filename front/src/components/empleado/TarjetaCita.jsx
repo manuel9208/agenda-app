@@ -16,7 +16,7 @@ function formatearHora(fechaIso) {
   return new Date(fechaIso).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' });
 }
 
-export default function TarjetaCita({ cita, onConfirmar, onCompletar, onCancelar, mostrarAtendiente = false }) {
+export default function TarjetaCita({ cita, onConfirmar, onCompletar, onCancelar, onMover, mostrarAtendiente = false }) {
   const cancelada = cita.estado === 'cancelada';
   const completada = cita.estado === 'completada';
 
@@ -42,7 +42,7 @@ export default function TarjetaCita({ cita, onConfirmar, onCompletar, onCancelar
         <p className="text-sm font-medium text-gray-600">✂️ {cita.servicio_nombre}</p>
 
         {!cancelada && !completada && (
-          <div className="flex gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             {cita.estado === 'pendiente' && (
               <button
                 onClick={() => onConfirmar(cita)}
@@ -57,6 +57,14 @@ export default function TarjetaCita({ cita, onConfirmar, onCompletar, onCancelar
                 className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-green-600 text-white active:scale-95 transition-transform"
               >
                 Completar
+              </button>
+            )}
+            {onMover && (
+              <button
+                onClick={() => onMover(cita)}
+                className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-gray-200 text-gray-700 active:scale-95 transition-transform"
+              >
+                Mover
               </button>
             )}
             <button

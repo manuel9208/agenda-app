@@ -12,6 +12,8 @@ export default function AdminLayout() {
   const { usuario, logout, tienePermiso } = useAuth();
   const [menuAbierto, setMenuAbierto] = useState(false);
 
+  const esAdminGlobal = usuario?.rol === 'adminglobal';
+
   // "Inicio" siempre visible para cualquiera que haya entrado al panel.
   // El resto de módulos se filtran dinámicamente según permisos reales
   // del usuario logueado (adminglobal ve todo por el flag _total).
@@ -21,6 +23,14 @@ export default function AdminLayout() {
       .filter((m) => MODULOS_DENTRO_DEL_ADMIN.includes(m.clave) && tienePermiso(m.clave))
       .map((m) => ({ to: m.ruta, label: m.label, icon: m.icono, fin: false })),
   ];
+
+  // "Credenciales" es EXCLUSIVO de adminglobal, nunca pasa por el sistema
+  // de permisos normal (ni siquiera un admin con permisos._total la ve).
+  // Por eso NO vive en modulosSistema.js ni en MODULOS_DENTRO_DEL_ADMIN,
+  // se inyecta aparte aquí mismo, condicionado al rol exacto.
+  const menuItemsConCredenciales = esAdminGlobal
+    ? [...menuItems, { to: '/admin/credenciales', label: 'Credenciales', icon: '🔐', fin: false }]
+    : menuItems;
 
   return (
     <div className="min-h-screen bg-gray-50 font-marca flex">
@@ -33,7 +43,7 @@ export default function AdminLayout() {
         </div>
 
         <nav className="flex-1 px-3 py-4 space-y-1">
-          {menuItems.map((item) => (
+          {menuItemsConCredenciales.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
@@ -110,7 +120,7 @@ export default function AdminLayout() {
               <button onClick={() => setMenuAbierto(false)} className="w-8 h-8 rounded-full bg-white/10">✕</button>
             </div>
             <nav className="space-y-1">
-              {menuItems.map((item) => (
+              {menuItemsConCredenciales.map((item) => (
                 <NavLink
                   key={item.to}
                   to={item.to}

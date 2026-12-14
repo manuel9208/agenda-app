@@ -3,7 +3,7 @@ const { getIO } = require('../sockets/index');
 
 async function listar(req, res) {
   try {
-    const sucursales = await sucursalesService.listar();
+    const sucursales = await sucursalesService.listar(req.usuario.empresa_id);
     res.json(sucursales);
   } catch (error) {
     console.error('❌ Error al listar sucursales:', error);
@@ -11,10 +11,10 @@ async function listar(req, res) {
   }
 }
 
-// Nueva: para el Home público del cliente (sin sesión)
+// Para el Home público del cliente (sin sesión, usa X-Empresa-Slug)
 async function listarPublico(req, res) {
   try {
-    const sucursales = await sucursalesService.listarPublico();
+    const sucursales = await sucursalesService.listarPublico(req.empresa_id);
     res.json(sucursales);
   } catch (error) {
     console.error('❌ Error al listar sucursales (público):', error);
@@ -29,7 +29,9 @@ async function crear(req, res) {
       return res.status(400).json({ error: 'El nombre de la sucursal es obligatorio' });
     }
 
-    const nuevaSucursal = await sucursalesService.crear({ nombre, direccion, telefono });
+    const nuevaSucursal = await sucursalesService.crear({
+      nombre, direccion, telefono, empresa_id: req.usuario.empresa_id,
+    });
 
     getIO().emit('sucursal_actualizada', { tipo: 'creada', sucursal: nuevaSucursal });
 
@@ -49,7 +51,9 @@ async function actualizar(req, res) {
       return res.status(400).json({ error: 'El nombre de la sucursal es obligatorio' });
     }
 
-    const actualizada = await sucursalesService.actualizar(id, { nombre, direccion, telefono, latitud, longitud });
+    const actualizada = await sucursalesService.actualizar(
+      id, req.usuario.empresa_id, { nombre, direccion, telefono, latitud, longitud }
+    );
     if (!actualizada) return res.status(404).json({ error: 'Sucursal no encontrada' });
 
     getIO().emit('sucursal_actualizada', { tipo: 'editada', sucursal: actualizada });
@@ -66,7 +70,7 @@ async function cambiarEstado(req, res) {
     const { id } = req.params;
     const { activo } = req.body;
 
-    const actualizada = await sucursalesService.cambiarEstado(id, activo);
+    const actualizada = await sucursalesService.cambiarEstado(id, req.usuario.empresa_id, activo);
     if (!actualizada) return res.status(404).json({ error: 'Sucursal no encontrada' });
 
     getIO().emit('sucursal_actualizada', { tipo: 'estado', sucursal: actualizada });

@@ -14,6 +14,7 @@ async function crearBloqueo(req, res) {
       fecha_hora_inicio,
       fecha_hora_fin,
       motivo,
+      empresa_id: req.usuario.empresa_id,
     });
 
     getIO().emit('bloqueo:nuevo', bloqueo);
@@ -28,7 +29,7 @@ async function crearBloqueo(req, res) {
 async function listarMisBloqueos(req, res) {
   try {
     const { desde, hasta } = req.query;
-    const bloqueos = await citasService.listarBloqueosPorUsuario(req.usuario.id, desde, hasta);
+    const bloqueos = await citasService.listarBloqueosPorUsuario(req.usuario.id, req.usuario.empresa_id, desde, hasta);
     res.json({ bloqueos });
   } catch (error) {
     console.error('Error al listar bloqueos:', error.message);
@@ -38,7 +39,7 @@ async function listarMisBloqueos(req, res) {
 
 async function eliminarBloqueo(req, res) {
   try {
-    const bloqueo = await citasService.eliminarBloqueo(req.params.id, req.usuario.id);
+    const bloqueo = await citasService.eliminarBloqueo(req.params.id, req.usuario.id, req.usuario.empresa_id);
     getIO().emit('bloqueo:eliminado', bloqueo);
     res.json({ mensaje: 'Bloqueo eliminado correctamente.', bloqueo });
   } catch (error) {

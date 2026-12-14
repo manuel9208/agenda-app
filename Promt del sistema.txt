@@ -1,0 +1,507 @@
+------------------------
+--Promt sistema agenda--
+------------------------
+
+Quiero continuar el desarrollo de mi sistema "Agenda" (software de agendamiento de citas
+multi-sucursal, white-label, PWA — actualmente desplegado para el cliente Bragga Barber,
+pero el CÓDIGO debe mantenerse 100% genérico/reutilizable para futuros clientes).
+Actúa como mi Arquitecta/Arquitecto Senior de software (especialización: sistemas POS/
+operativos de alta disponibilidad, seguridad, UI/UX estilo Apple mobile-first con Tailwind).
+Trabajamos SIEMPRE paso a paso, nunca avances varios módulos a la vez sin que yo lo
+confirme explícitamente. Explícame como si no supiera nada técnico, dime exactamente en
+qué archivo/carpeta pegar cada cosa.
+
+=====================================================================
+STACK TECNOLÓGICO
+=====================================================================
+- Frontend: React + Vite + Tailwind CSS v4 (plugin @tailwindcss/vite, NO existe
+  tailwind.config.js, se usa @theme dentro de index.css).
+  DESPLEGADO EN PRODUCCIÓN: Vercel → https://braggabarber.vercel.app
+- Backend: Node.js + Express + Socket.io.
+  DESPLEGADO EN PRODUCCIÓN: Render → https://back-dating-system.onrender.com
+  (nota: el nombre del servicio en Render quedó con un nombre interno antiguo
+  "back-dating-system", no se ha renombrado, no afecta funcionamiento).
+- Base de Datos: PostgreSQL. Ambiente de pruebas: Neon (local). Ambiente
+  PRODUCTIVO: Render Postgres (ya en uso real).
+- Multimedia: Cloudinary YA IMPLEMENTADO Y FUNCIONANDO (subida de imágenes de
+  servicios/productos desde el panel admin, vía multer + multer-storage-cloudinary).
+- Auth: JWT + bcryptjs, funcionando para EMPLEADOS (tabla usuarios) y CLIENTES
+  (tabla clientes, login dual/unificado). WebAuthn (huella) planeado a futuro,
+  aún no implementado (columnas de BD ya existen para empleados).
+- Comando para levantar AMBOS proyectos en local: "npm run dev" (tanto en
+  /back como en /front). En back también existe "npm start" (usado por Render
+  en producción) y "npm run db:sync" (ejecuta schema.sql).
+
+=====================================================================
+ESTRUCTURA DE CARPETAS (raíz: Agenda/) — ACTUALIZADA
+=====================================================================
+Agenda/
+├── back/
+│   ├── src/
+│   │   ├── config/
+│   │   │   ├── db.js                 (Pool pg con ssl:{rejectUnauthorized:false},
+│   │   │   │                           funciona igual con Neon y Render Postgres)
+│   │   │   └── cloudinary.js         (config de cloudinary.v2 con variables .env)
+│   │   ├── database/
+│   │   │   ├── schema.sql        → Archivo MAESTRO único, SOLO CRECE, nunca se
+│   │   │   │                        borra nada anterior. Todo con IF NOT EXISTS /
+│   │   │   │                        ADD COLUMN IF NOT EXISTS / ON CONFLICT DO
+│   │   │   │                        NOTHING. Va por el Bloque 13 en adelante.
+│   │   │   └── runSchema.js      → Ejecuta schema.sql (comando: npm run db:sync).
+│   │   │                            En Render, el Build Command ejecuta
+│   │   │                            "npm install && npm run db:sync" automático
+│   │   │                            en cada deploy (sync automático a producción).
+│   │   ├── controllers/
+│   │   │   ├── auth.controller.js         (login empleados, sin tocar)
+│   │   │   ├── sucursales.controller.js   (+ listarPublico, sin sesión)
+│   │   │   ├── roles.controller.js
+│   │   │   ├── usuarios.controller.js
+│   │   │   ├── configuracionAsistencia.controller.js
+│   │   │   ├── estaciones.controller.js
+│   │   │   ├── dispositivos.controller.js
+│   │   │   ├── asistencia.controller.js
+│   │   │   ├── clientes.controller.js     (NUEVO: registro/login/perfil/password)
+│   │   │   ├── catalogo.controller.js     (NUEVO: servicios+productos, CRUD)
+│   │   │   ├── citas.controller.js        (NUEVO: agenda completa, ver abajo)
+│   │   │   ├── pedidos.controller.js      (NUEVO: carrito/pedidos de productos)
+│   │   │   ├── bloqueos.controller.js     (NUEVO: tiempo ocupado manual)
+│   │   │   └── uploads.controller.js      (NUEVO: subida genérica a Cloudinary)
+│   │   ├── routes/            (mismo patrón 1 a 1 con los controllers de arriba,
+│   │   │                        incluye /sucursales/publico, /catalogo/.../publico)
+│   │   ├── services/          (mismo patrón 1 a 1, lógica de negocio y SQL)
+│   │   ├── middlewares/
+│   │   │   ├── verificarToken.js       → module.exports = verificarToken (función
+│   │   │   │                              directa, NO objeto). Payload JWT trae
+│   │   │   │                              { id, tipo, rol, sucursal_id, telefono }
+│   │   │   ├── verificarRol.js         → exporta { verificarRol }  (objeto)
+│   │   │   └── verificarPermiso.js     → exporta { verificarPermiso } (objeto,
+│   │   │                                   factory: verificarPermiso('clave'))
+│   │   ├── sockets/
+│   │   │   └── index.js   (getIO() exportado así, se usa en TODOS los controllers
+│   │   │                    nuevos: cita:nueva, cita:actualizada, pedido:nuevo,
+│   │   │                    pedido:actualizado, bloqueo:nuevo, bloqueo:eliminado,
+│   │   │                    barbero:disponibilidad, catalogo:actualizado)
+│   │   └── utils/
+│   │       ├── generarToken.js   → function(payload){ jwt.sign(payload, SECRET,
+│   │       │                        {expiresIn:'12h'}) }, sin forma fija de payload
+│   │       └── geo.js
+│   ├── server.js            (monta todas las rutas incl. /api/clientes,
+│   │                          /api/catalogo, /api/citas, /api/pedidos,
+│   │                          /api/bloqueos, /api/uploads; trust proxy activo)
+│   ├── package.json         (scripts: dev, start, db:sync)
+│   └── .env (DATABASE_URL, JWT_SECRET, PORT, CLIENT_URL, CLOUDINARY_CLOUD_NAME,
+│              CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET)
+│
+└── front/
+    ├── src/
+    │   ├── components/
+    │   │   ├── auth/
+    │   │   │   ├── Login.jsx          (LOGIN UNIFICADO: un solo form tel+password,
+    │   │   │   │                        detecta automático si es cliente o
+    │   │   │   │                        empleado probando ambos endpoints, SIN
+    │   │   │   │                        preguntar "soy cliente/soy personal".
+    │   │   │   │                        Incluye botón "Inicio" de regreso al Home)
+    │   │   │   └── RegistroCliente.jsx (registro cliente: nombre, teléfono, correo
+    │   │   │                             OBLIGATORIO, fecha_nacimiento opcional,
+    │   │   │                             password+confirmar)
+    │   │   ├── cliente/  (NUEVO MÓDULO COMPLETO, PWA cliente-first)
+    │   │   │   ├── HomePublico.jsx       (RUTA "/", landing real del sistema:
+    │   │   │   │                           selector sucursal, tabs Servicios/
+    │   │   │   │                           Productos, ícono login arriba-derecha
+    │   │   │   │                           SOLO si no hay sesión; si hay sesión de
+    │   │   │   │                           cliente se oculta y aparece BottomNav)
+    │   │   │   ├── SelectorSucursal.jsx
+    │   │   │   ├── TarjetaServicio.jsx   (botón "Agendar")
+    │   │   │   ├── TarjetaProducto.jsx   (botón "Agregar al carrito")
+    │   │   │   ├── ModalRequiereSesion.jsx (si no hay sesión: 2 botones claros
+    │   │   │   │                             "Ya tengo cuenta"/"Soy nuevo", NUNCA
+    │   │   │   │                             redirige brusco sin preguntar)
+    │   │   │   ├── ModalAgendarCita.jsx  (elige atendiente+fecha+hora manual,
+    │   │   │   │                           rango 9:00-20:00 cada 30min, backend
+    │   │   │   │                           rechaza si choca con cita/bloqueo)
+    │   │   │   ├── PerfilCliente.jsx     (datos, puntos, cambio password)
+    │   │   │   ├── MisCitasCliente.jsx   (historial citas + cancelar)
+    │   │   │   ├── Carrito.jsx           (carrito ligado a 1 sola sucursal, se
+    │   │   │   │                           vacía si cambias de sucursal; muestra
+    │   │   │   │                           banner de "tu próxima cita" arriba)
+    │   │   │   ├── MisPedidosCliente.jsx (historial pedidos + cancelar)
+    │   │   │   └── BottomNavCliente.jsx  (NAV FLOTANTE tipo píldora, glassmorphism,
+    │   │   │                               Menú/Carrito con badge numérico/Perfil,
+    │   │   │                               ítem activo resaltado en color primario)
+    │   │   ├── empleado/  (NUEVO MÓDULO: barbero/jefe/gerente/admin con agenda)
+    │   │   │   ├── SeleccionarPanel.jsx  (solo admin/gerente: elegir "Panel
+    │   │   │   │                           Administrativo" o "Mi Agenda".
+    │   │   │   │                           adminglobal NUNCA pasa por aquí, va
+    │   │   │   │                           directo a /admin, no tiene agenda)
+    │   │   │   ├── AgendaEmpleado.jsx    (toggle Disponible/Ocupado, selector
+    │   │   │   │                           fecha, lista citas+bloqueos del día,
+    │   │   │   │                           botón "Marcar tiempo ocupado")
+    │   │   │   ├── TarjetaCita.jsx       (reutilizada también en AgendaAdmin,
+    │   │   │   │                           prop mostrarAtendiente opcional)
+    │   │   │   ├── TarjetaBloqueo.jsx
+    │   │   │   └── ModalBloqueoAgenda.jsx (chips rápidos 15/30/45/60/90 min)
+    │   │   ├── admin/
+    │   │   │   ├── AdminLayout.jsx    (sidebar desktop / bottom-nav+drawer mobile;
+    │   │   │   │                        OJO: tiene lista MODULOS_DENTRO_DEL_ADMIN
+    │   │   │   │                        que filtra qué módulos de
+    │   │   │   │                        modulosSistema.js se muestran en ESTE
+    │   │   │   │                        layout — agregar módulo nuevo requiere
+    │   │   │   │                        tocar AMBOS archivos, no solo uno)
+    │   │   │   ├── InicioAdmin.jsx
+    │   │   │   ├── Sucursales.jsx
+    │   │   │   ├── Personal.jsx
+    │   │   │   ├── Asistencia.jsx
+    │   │   │   ├── Catalogo.jsx       (NUEVO: 1 sola pantalla con tabs Servicios/
+    │   │   │   │                        Productos, subida de imagen a Cloudinary
+    │   │   │   │                        con ícono por defecto si no hay imagen
+    │   │   │   │                        ✂️/🧴, duración de servicio en horas+min)
+    │   │   │   ├── AgendaAdmin.jsx    (NUEVO: agenda general para adminglobal/
+    │   │   │   │                        admin/gerente. Filtros: rango rápido
+    │   │   │   │                        Hoy/Semana/Mes/Año/Personalizado +
+    │   │   │   │                        multi-select de Sucursales + multi-select
+    │   │   │   │                        de Atendientes + multi-select de Roles,
+    │   │   │   │                        TODO respetando SIEMPRE la jerarquía)
+    │   │   │   └── agenda/
+    │   │   │       └── FiltroMultiSelect.jsx (checkboxes reutilizable, usado en
+    │   │   │                                    Sucursales/Atendientes/Roles)
+    │   │   └── shared/
+    │   │       ├── Modal.jsx
+    │   │       ├── ConfirmModal.jsx
+    │   │       ├── AlertaModal.jsx    (NUNCA se usa alert/confirm/prompt nativos)
+    │   │       ├── Proximamente.jsx
+    │   │       └── RutaProtegida.jsx  (rolesPermitidos + moduloRequerido; si NO
+    │   │                                hay sesión o rol no permitido, redirige a
+    │   │                                "/" -Home público-, JAMÁS a "/login";
+    │   │                                moduloRequerido sin permiso -> "/admin")
+    │   ├── context/
+    │   │   ├── AuthContext.jsx   (expone: usuario, login (empleados), loginCliente,
+    │   │   │                      loginUnificado (el que usa Login.jsx real, prueba
+    │   │   │                      cliente primero y si falla prueba empleado),
+    │   │   │                      registrarCliente, actualizarUsuarioEnContexto,
+    │   │   │                      logout, tienePermiso(). Cliente se guarda con
+    │   │   │                      rol:'cliente' + tipo:'cliente' para que
+    │   │   │                      RutaProtegida funcione igual que con empleados)
+    │   │   └── CarritoContext.jsx (NUEVO: persistido en localStorage, ligado a 1
+    │   │                            sucursal, expone agregarProducto/cambiarCantidad/
+    │   │                            quitarProducto/vaciarCarrito/cantidadTotal/
+    │   │                            totalPrecio)
+    │   ├── config/
+    │   │   └── modulosSistema.js → FUENTE DE VERDAD de módulos: sucursales,
+    │   │                            personal, catalogo, agenda (NUEVO), caja,
+    │   │                            asistencia, configuracion. Alimenta menú,
+    │   │                            checkboxes de permisos y rutas protegidas.
+    │   ├── hooks/
+    │   │   ├── useSucursalSeleccionada.js (persistido en localStorage)
+    │   │   └── useSocket.js (NUEVO: conexión singleton a socket.io-client,
+    │   │                       reutilizable en cualquier componente con un mapa
+    │   │                       de eventos -> callbacks)
+    │   ├── services/
+    │   │   ├── api.js                 (axios + interceptor 401)
+    │   │   ├── sucursalesService.js
+    │   │   ├── sucursalesPublicoService.js (NUEVO: endpoint público sin sesión)
+    │   │   ├── rolesService.js
+    │   │   ├── usuariosService.js
+    │   │   ├── configuracionAsistenciaService.js
+    │   │   ├── estacionesService.js
+    │   │   ├── clientesService.js     (NUEVO: perfil, actualizar, password)
+    │   │   ├── catalogoService.js     (NUEVO: público + admin CRUD)
+    │   │   ├── citasService.js        (NUEVO: mias, agenda general con filtros,
+    │   │   │                             barberos por sucursal, crear, toggle
+    │   │   │                             disponibilidad, cambiar estado)
+    │   │   ├── bloqueosService.js     (NUEVO)
+    │   │   ├── pedidosService.js      (NUEVO)
+    │   │   └── uploadsService.js      (NUEVO: sube imagen vía FormData)
+    │   ├── utils/
+    │   │   └── rutasPorRol.js (NUEVO: fuente única de a dónde redirigir tras
+    │   │                         login según usuario.rol — adminglobal->/admin,
+    │   │                         admin/gerente->/seleccionar-panel, jefe/barbero
+    │   │                         ->/empleado/agenda, cliente->/cliente/perfil)
+    │   ├── App.jsx  (rutas públicas: "/" HomePublico, "/login", "/registro";
+    │   │              rutas cliente: /cliente/perfil, /cliente/citas,
+    │   │              /cliente/pedidos, /carrito; rutas empleado:
+    │   │              /seleccionar-panel, /empleado/agenda; rutas admin con
+    │   │              AdminLayout: sucursales, personal, catalogo, agenda,
+    │   │              asistencia, configuracion (placeholder); wildcard "*"
+    │   │              -> Navigate a "/", NUNCA a "/login"; envuelto en
+    │   │              AuthProvider + CarritoProvider)
+    │   ├── main.jsx
+    │   └── index.css (Tailwind v4 + variables white-label vía @theme:
+    │                    --color-primario, --color-secundario, --color-fondo,
+    │                    --fuente-marca; Tailwind genera automático las clases
+    │                    bg-primario/text-primario/bg-secundario/bg-fondo etc.)
+    ├── index.html   (title "Agenda" -nombre GENÉRICO del software, NUNCA el
+    │                  nombre del cliente final-, favicon.ico/.svg/.png,
+    │                  apple-touch-icon.png, site.webmanifest — PENDIENTE: el
+    │                  title y el site.webmanifest se dejaron temporalmente con
+    │                  branding de "Bragga Barber" durante pruebas, hay que
+    │                  revertirlos a algo genérico tipo "Agenda" cuando se
+    │                  construya la pantalla de Configuración, y el nombre real
+    │                  del cliente debe vivir SOLO en la tabla configuracion de
+    │                  la BD, nunca hardcodeado en archivos estáticos)
+    ├── public/ (favicon.ico, favicon.svg, favicon-96x96.png, apple-touch-icon.png,
+    │             site.webmanifest, web-app-manifest-192x192.png,
+    │             web-app-manifest-512x512.png)
+    ├── vite.config.js
+    └── .env (VITE_API_URL=http://localhost:4000/api EN LOCAL; en Vercel la
+              variable de entorno VITE_API_URL apunta a
+              https://back-dating-system.onrender.com/api)
+
+=====================================================================
+REGLAS DE NEGOCIO CONFIRMADAS (NO RENEGOCIAR SIN AVISO EXPLÍCITO)
+=====================================================================
+1. Roles jerárquicos con nivel_jerarquico en tabla roles (vía rol_id FK, el
+   nombre del rol vive en roles.clave, NUNCA una columna "rol" directa en
+   usuarios — esto causó un bug ya resuelto en citas.service.js, usar SIEMPRE
+   JOIN roles r ON r.id = u.rol_id):
+   adminglobal(0) > admin(1) > gerente(2) > jefe(3) > barbero(4) > cliente(5,
+   viven en tabla "clientes" separada, no en "usuarios"/"roles").
+   - adminglobal: invisible, inmodificable, acceso total SIEMPRE (doble seguro:
+     rol==='adminglobal' Y permisos._total===true). NUNCA tiene agenda propia
+     de citas, NUNCA pasa por /seleccionar-panel, va directo a /admin.
+   - Regla de creación/edición/desactivación/VISIBILIDAD DE AGENDA: un usuario
+     SOLO puede operar/ver sobre otro con nivel_jerarquico ESTRICTAMENTE MAYOR
+     al suyo (nivel_creador < nivel_objetivo = permitido), SIEMPRE validado en
+     backend. Esto YA SE EXTENDIÓ exitosamente al módulo de Agenda: un
+     gerente NO puede ver citas de un admin ni de otro gerente, solo de
+     jefe/barbero hacia abajo + las suyas propias.
+   - admin, gerente y jefe pueden recibir citas y tener agenda propia (toggle
+     disponible/ocupado) — SE AMPLIÓ la lista original (antes solo
+     barbero/jefe) para que admin/gerente también puedan atender clientes
+     propios, según regla de negocio confirmada por el usuario.
+   - admin y gerente son los roles (junto a adminglobal) que entran a /admin.
+     jefe y barbero NO entran a /admin, van directo a /empleado/agenda.
+     admin/gerente SÍ ven /seleccionar-panel (Panel Admin o Mi Agenda).
+   - gerente: SIEMPRE forzado a su propia sucursal en TODOS los módulos
+     (asistencia, agenda, etc.), el backend ignora cualquier sucursal_id que
+     mande el frontend. admin/adminglobal ven/gestionan TODAS las sucursales.
+2. TELÉFONO = llave única real de identidad. Tabla "clientes" tiene su propio
+   UNIQUE en telefono; el cruce contra "usuarios" (empleados) se valida
+   manualmente en el backend (clientes.service.js) porque son tablas distintas,
+   Postgres no puede forzar unicidad cross-table de forma nativa.
+3. SISTEMA DE PERMISOS DINÁMICO (100% funcionando): permisos por EMPLEADO
+   INDIVIDUAL en columna usuarios.permisos JSONB. Backend genérico, valida que
+   quien otorga un permiso en true también lo tenga en true (o sea adminglobal).
+   modulosSistema.js es la fuente de verdad del frontend (alimenta menú,
+   checkboxes de Personal, rutas protegidas). Módulos actuales: sucursales,
+   personal, catalogo, agenda, caja (pendiente de pantalla), asistencia,
+   configuracion.
+4. ARQUITECTURA WHITE-LABEL: el sistema (código, repo de GitHub "agenda-app")
+   debe mantenerse SIEMPRE genérico/reutilizable para múltiples clientes
+   futuros (multi-tenant planeado a futuro, aún no implementado). El nombre
+   real del negocio (hoy: Bragga Barber) y su identidad visual (logo, colores)
+   deben vivir ÚNICAMENTE en la tabla "configuracion" de la base de datos
+   (nombre_marca, logo_url, color_primario, color_secundario, color_fondo,
+   fuente, etc.), inyectados en tiempo real vía variables CSS — NUNCA
+   hardcodeados en el código fuente, index.html o archivos estáticos del
+   repositorio compartido. El favicon/ícono visual del navegador sí puede ser
+   específico por despliegue (es solo una imagen), pero el <title>, el
+   site.webmanifest (name/short_name) y cualquier texto de marca en componentes
+   React deben resolverse dinámicamente desde BD cuando se construya el módulo
+   de Configuración — ESTO QUEDÓ PENDIENTE DE REVERTIR (ver nota en App/
+   index.html arriba).
+5. CLIENTE (login propio, tabla "clientes" separada de "usuarios"):
+   - Registro: nombre, teléfono, correo (OBLIGATORIO, no opcional), fecha de
+     nacimiento (opcional), password+confirmar. Token se genera con
+     tipo:'cliente', rol:'cliente' (para compatibilidad con RutaProtegida).
+   - Login: UNIFICADO Y TRANSPARENTE — un solo formulario de teléfono+password
+     sin preguntar "soy cliente o empleado", el frontend prueba primero el
+     endpoint de cliente y si falla intenta automáticamente el de empleado
+     (loginUnificado en AuthContext). Nunca se revela si un teléfono existe o
+     no en el sistema (mensaje de error genérico).
+   - Perfil editable: nombre, correo (teléfono NUNCA editable), cambio de
+     password con passwordActual+passwordNueva (SIN verificación por código/
+     SMS todavía, eso queda como mejora futura explícita).
+6. AGENDA / CITAS (módulo central, ya 100% funcional end-to-end):
+   - Tabla "citas": sucursal_id, cliente_id, barbero_id (en realidad cualquier
+     atendiente: barbero/jefe/gerente/admin), servicio_id, fecha_hora_inicio,
+     fecha_hora_fin (SIEMPRE calculada en backend = inicio + servicio.
+     duracion_minutos, nunca confiada al frontend), estado (pendiente/
+     confirmada/completada/cancelada), creado_por_usuario_id (nullable, para
+     cuando un empleado agenda a nombre de un cliente propio).
+   - Validación de traslapes: antes de crear una cita se valida que el
+     atendiente no tenga YA una cita en ese rango NI un bloqueo manual
+     (tabla bloqueos_agenda) en ese rango — rechazo con mensaje claro si choca.
+   - Tabla "bloqueos_agenda": permite a un atendiente marcar manualmente un
+     rango de tiempo como "ocupado" SIN una cita formal (ej. atendió a alguien
+     sin cita previa). Tiene su propio CRUD (crear/listar propios/eliminar) y
+     emite sockets (bloqueo:nuevo, bloqueo:eliminado).
+   - Disponibilidad (usuarios.disponible BOOLEAN): semáforo manual tipo
+     "Disponible/Ocupado" que el propio atendiente alterna, NUNCA se infiere
+     automáticamente. Emite socket barbero:disponibilidad.
+   - Flujo cliente: desde HomePublico, botón "Agendar" en una tarjeta de
+     servicio -> si no hay sesión, ModalRequiereSesion (2 botones: Login/
+     Registro, nunca redirige brusco) -> si hay sesión, ModalAgendarCita
+     (elige atendiente de un selector poblado por sucursal, fecha, hora en
+     incrementos de 30min dentro de 9:00-20:00 fijo por ahora -NO hay cálculo
+     automático de huecos libres todavía, eso es mejora futura explícita-,
+     el backend rechaza si choca).
+   - Vista administrativa (AgendaAdmin.jsx, ruta /admin/agenda): filtros de
+     rango de fecha (chips Hoy/Semana/Mes/Año + Personalizado con 2 inputs de
+     fecha), multi-select de Sucursales (checkboxes, vacío = todas las
+     permitidas; gerente NO ve este filtro, su sucursal queda fija), multi-
+     select de Atendientes (checkboxes, vacío = todos), multi-select de Roles
+     (checkboxes, vacío = todos los permitidos por jerarquía). TODOS estos
+     filtros operan DENTRO del límite que la jerarquía ya impone — nunca
+     pueden ampliarlo, solo restringir más.
+   - Vista empleado (AgendaEmpleado.jsx, ruta /empleado/agenda): toggle
+     disponibilidad (solo roles con agenda: barbero/jefe/gerente/admin),
+     selector de fecha simple con navegación ‹›, lista combinada de citas +
+     bloqueos del día ordenada cronológicamente, botón "Marcar tiempo
+     ocupado" (abre ModalBloqueoAgenda con chips de duración rápida 15/30/
+     45/60/90 min), acciones por cita (Confirmar/Completar/Cancelar via
+     ConfirmModal, nunca confirm() nativo).
+7. CATÁLOGO (servicios y productos, 100% funcional):
+   - Tablas "servicios" y "productos": sucursal_id NULL = disponible en TODAS
+     las sucursales (para no duplicar catálogo); si se asigna una sucursal
+     específica, solo aparece ahí. servicios tiene duracion_minutos (UI lo
+     divide en horas+minutos pero se guarda todo en minutos). productos tiene
+     stock con descuento/reposición automática transaccional al crear/cancelar
+     pedidos.
+   - Endpoints públicos separados de los administrativos: /catalogo/servicios/
+     publico y /catalogo/productos/publico (solo activos, sin sesión) vs.
+     /catalogo/servicios y /catalogo/productos (requieren sesión + permiso
+     "catalogo", devuelven todo incl. inactivos).
+   - Borrado SIEMPRE lógico (activo=false), nunca DELETE físico, para preservar
+     histórico de citas/pedidos ya generados con ese servicio/producto.
+   - Panel admin (Catalogo.jsx): 1 sola pantalla con tabs Servicios/Productos
+     (tal como pidió el usuario, no 2 pantallas separadas), subida de imagen
+     real a Cloudinary con preview, ícono por defecto si no hay imagen (✂️
+     servicios, 🧴 productos) — mismo criterio visual replicado en las
+     tarjetas del Home público y en el Carrito.
+8. CARRITO Y PEDIDOS (productos, 100% funcional):
+   - Carrito persistido en localStorage (CarritoContext), ligado a UNA sola
+     sucursal (pedidos.sucursal_id es fija); si el cliente cambia de sucursal
+     en el selector del Home, el carrito se vacía automáticamente con aviso
+     (nunca se mezclan productos de 2 sucursales en un mismo pedido).
+   - Pantalla Carrito.jsx muestra arriba un banner de "Tu próxima cita" (si
+     existe alguna pendiente/confirmada futura) como resumen de actividad del
+     cliente, antes de la lista de productos — pedido explícito del usuario.
+   - Creación de pedido: transacción real en backend (BEGIN/COMMIT/ROLLBACK),
+     descuenta stock producto por producto, si falla cualquiera se revierte
+     TODO el pedido. Cancelar un pedido "pendiente" repone stock automático;
+     cancelar uno ya "entregado" NO repone (ya salió físicamente).
+   - Bottom nav del cliente logueado muestra badge numérico con cantidad total
+     de items en el carrito, actualizado en tiempo real.
+9. PWA / MARCA BLANCA — PENDIENTE EXPLÍCITO PARA PRÓXIMA SESIÓN:
+   - Favicon/manifest ya generados con RealFaviconGenerator y copiados a
+     front/public/ — FUNCIONANDO, pero con textos "Bragga Barber" puestos
+     TEMPORALMENTE para la primera prueba real del cliente. Falta: a) decidir
+     si se revierten a un nombre genérico "Agenda" ahora o se dejan así hasta
+     construir Configuración, y b) conectar logo_url/nombre_marca de la tabla
+     "configuracion" para que el logo DENTRO de la app (header, login, etc.)
+     sea 100% dinámico vía Cloudinary — AÚN NO CONSTRUIDO, es la pieza que
+     falta para cerrar el ciclo completo de marca blanca en tiempo real.
+   - Pantalla de Configuración (/admin/configuracion) sigue siendo un
+     placeholder <Proximamente/>, NO construida todavía.
+
+=====================================================================
+MÓDULO DE ASISTENCIA / CHECADO BIOMÉTRICO (sin cambios desde la sesión
+anterior — backend completo, frontend parcial, EN PAUSA por decisión
+explícita del usuario para priorizar Agenda/Catálogo/Carrito primero)
+=====================================================================
+Backend 100% completo (configuración por sucursal, estaciones físicas,
+dispositivos vinculados, registro de asistencias con validación geo/IP,
+pendientes de revisión, PIN). Frontend solo tiene construida la pantalla
+/admin/asistencia (configuración). PENDIENTE DE CONSTRUIR (sin tocar aún):
+vinculación de dispositivo por el empleado, cambio de PIN propio, pantalla
+de Checado real, pantalla de "Pendientes de revisión", Agente de Checado de
+escritorio (fuera del stack actual), login WebAuthn real (empleados y
+clientes). Estas tablas y lógica NO se han tocado ni ampliado en esta sesión.
+
+=====================================================================
+DESPLIEGUE EN PRODUCCIÓN (YA REALIZADO ESTA SEMANA, FUNCIONANDO)
+=====================================================================
+- Repositorio GitHub: https://github.com/manuel9208/agenda-app (privado,
+  monorepo con back/ y front/, .gitignore correcto en ambas carpetas
+  excluyendo node_modules/ y .env en los dos).
+- Backend en Render (Web Service):
+  - Root Directory: back/
+  - Build Command: npm install && npm run db:sync (SYNC AUTOMÁTICO en cada
+    deploy, aprovechando que schema.sql es 100% idempotente)
+  - Start Command: npm start
+  - Variables de entorno configuradas: DATABASE_URL (Render Postgres interno),
+    JWT_SECRET (generado robusto), CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY,
+    CLOUDINARY_API_SECRET, CLIENT_URL (= https://braggabarber.vercel.app, SIN
+    slash final, usado para configuración de CORS)
+  - Base de datos: Render Postgres (plan gratuito), separada de Neon
+    (Neon sigue siendo el ambiente de desarrollo local, Render Postgres es
+    producción real). URL externa para conexión desde herramientas de
+    escritorio tipo DBeaver tiene sufijo de región
+    (ej. dpg-xxxxx.virginia-postgres.render.com), distinta de la URL interna
+    usada por el propio backend en Render.
+- Frontend en Vercel:
+  - Root Directory: front
+  - Framework Preset: Vite (autodetectado)
+  - Build Command / Output Directory / Install Command: automáticos (npm run
+    build / dist / npm install)
+  - Variable de entorno: VITE_API_URL = https://back-dating-system.onrender.com/api
+  - Nombre del proyecto en Vercel: "BraggaBarber" -> URL pública:
+    https://braggabarber.vercel.app (ESTO ES SOLO EL NOMBRE DEL DESPLIEGUE/
+    DOMINIO para ESTE cliente, NO contradice que el código/repo se mantenga
+    genérico — cada cliente futuro tendría su propio proyecto/dominio en
+    Vercel apuntando al mismo código base).
+- Flujo de sync de BD confirmado: Opción A (automática) ya configurada vía
+  Build Command de Render; ya no se requiere sync manual salvo casos
+  excepcionales.
+
+=====================================================================
+REGLAS ESTRICTAS DE DESARROLLO (LEYES INQUEBRANTABLES, NO ROMPER)
+=====================================================================
+- Preservación estricta: NO cambiar lógica/código no solicitado explícitamente.
+- Precisión quirúrgica: sin efectos secundarios en estado global, sockets o
+  inyección de estilos white-label.
+- Si se modifica un archivo, entregar el archivo COMPLETO y funcional
+  (nunca fragmentos/diffs que puedan confundir).
+- UI/UX premium mobile-first con Tailwind, estilo Apple, perfectamente
+  adaptable a desktop. Bottom nav de cliente ya tiene estilo "flotante"
+  premium tipo píldora con glassmorphism — mantener ese estándar visual al
+  construir nuevas pantallas de cliente.
+- PROHIBIDO alert()/confirm()/prompt() nativos. Todo con modales custom
+  (Modal.jsx, ConfirmModal.jsx, AlertaModal.jsx, y el nuevo
+  ModalRequiereSesion.jsx ya existentes, reutilizar).
+- Toda acción crítica debe emitir evento por Socket.io (getIO() desde
+  src/sockets/index.js), usando useSocket.js en el frontend para suscribirse.
+- Principio DRY: reutilizar componentes/hooks/services ya creados (ej.
+  FiltroMultiSelect.jsx, TarjetaCita.jsx, BottomNavCliente.jsx).
+- Nomenclatura: PascalCase para componentes, camelCase para funciones/hooks/
+  services/archivos de backend (ej. usuarios.service.js).
+- Avanzamos PASO A PASO, un módulo/archivo a la vez, confirmando conmigo
+  antes de saltar al siguiente. Explica como si yo no supiera nada técnico,
+  dime exactamente en qué archivo/carpeta pegar cada cosa.
+- Antes de modificar un archivo que no haya sido compartido en la sesión
+  actual, SIEMPRE pedir su contenido real primero (ya ha pasado más de una
+  vez que un archivo asumido no coincidía con el real, ej. middlewares que
+  exportan objeto {fn} en vez de la función directa, o columna "rol_id" en
+  vez de "rol" en usuarios) — nunca asumir estructura de BD/exports a ciegas.
+- Siempre sugerir proactivamente mejoras operativas/visuales/de seguridad sin
+  romper lo existente, pero sin implementarlas hasta que yo las apruebe.
+
+=====================================================================
+SIGUIENTE PASO A RETOMAR
+=====================================================================
+El sistema YA ESTÁ FUNCIONAL DE PUNTA A PUNTA y desplegado en producción
+(Render + Vercel) para el cliente Bragga Barber: Home público, Login/Registro
+unificado, Catálogo con imágenes Cloudinary, Agenda de citas completa
+(cliente agenda, empleados gestionan, admin ve todo con filtros respetando
+jerarquía), Carrito y Pedidos de productos, Perfil de cliente. Pendiente de
+decidir conmigo el siguiente módulo a construir, candidatos ya identificados:
+1) Configuración de Marca Blanca (/admin/configuracion): logo, colores,
+   nombre_marca, horarios — cierra el ciclo de que "Agenda" sea 100%
+   genérico y el nombre del cliente viva solo en BD (incluye revertir el
+   <title>/site.webmanifest actuales que quedaron con "Bragga Barber"
+   hardcodeado temporalmente).
+2) Retomar el módulo de Asistencia/Checado Biométrico (frontend faltante:
+   vinculación de dispositivo, cambio de PIN, pantalla de Checado real,
+   pendientes de revisión) — backend ya completo, en pausa por decisión
+   explícita del usuario.
+3) Mejoras ya identificadas y aprobadas verbalmente pero no implementadas:
+   cálculo automático de huecos libres en ModalAgendarCita (hoy el cliente
+   elige hora "a ciegas" dentro de un rango fijo 9:00-20:00), verificación
+   de cambio de password por código enviado a correo (hoy es solo password
+   actual+nueva), sumar puntos de fidelidad automáticamente al completar un
+   pedido/cita.
+4) Diseño de arquitectura multi-tenant real (varios clientes con un mismo
+   despliegue, por subdominio o dominio propio + fila en tabla configuracion
+   por tenant) — mencionado como visión futura por el usuario, aún sin
+   diseñar.
+Pregúntame cuál prefiero antes de avanzar.

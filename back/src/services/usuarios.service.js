@@ -1,10 +1,11 @@
 const pool = require('../config/db');
 const bcrypt = require('bcryptjs');
 
-// SIEMPRE excluye adminglobal de cualquier listado o búsqueda
-async function listarEmpleados({ sucursal_id } = {}) {
-  const params = [];
-  let condicion = `r.clave != 'adminglobal'`;
+// SIEMPRE excluye adminglobal de cualquier listado o búsqueda, y SIEMPRE
+// acotado a la empresa del solicitante (empresa_id es obligatorio).
+async function listarEmpleados({ sucursal_id, empresa_id }) {
+  const params = [empresa_id];
+  let condicion = `r.clave != 'adminglobal' AND u.empresa_id = $1`;
 
   if (sucursal_id) {
     params.push(sucursal_id);
@@ -26,18 +27,21 @@ async function listarEmpleados({ sucursal_id } = {}) {
   return rows;
 }
 
-async function obtenerPorId(id) {
+async function obtenerPorId(id, empresa_id) {
   const { rows } = await pool.query(
     `SELECT u.id, u.nombre, u.telefono, u.usuario_login, u.foto_url, u.permisos,
-            u.activo, u.sucursal_id, r.clave AS rol_clave, r.nivel_jerarquico
+            u.activo, u.sucursal_id, u.empresa_id, r.clave AS rol_clave, r.nivel_jerarquico
      FROM usuarios u
      JOIN roles r ON r.id = u.rol_id
-     WHERE u.id = $1 AND r.clave != 'adminglobal'`,
-    [id]
+     WHERE u.id = $1 AND u.empresa_id = $2 AND r.clave != 'adminglobal'`,
+    [id, empresa_id]
   );
   return rows[0] || null;
 }
 
+// "roles" es catálogo GLOBAL del sistema, no lleva empresa_id (decisión
+// confirmada: adminglobal/admin/gerente/jefe/barbero son conceptos
+// universales compartidos por todas las empresas).
 async function obtenerRolPorClave(rol_clave) {
   const { rows } = await pool.query(
     `SELECT id, clave, nivel_jerarquico FROM roles WHERE clave = $1 AND protegido = FALSE`,
@@ -46,19 +50,33 @@ async function obtenerRolPorClave(rol_clave) {
   return rows[0] || null;
 }
 
-async function existeTelefono(telefono) {
-  const resultUsuarios = await pool.query('SELECT id FROM usuarios WHERE telefono = $1', [telefono]);
+// Verifica que una sucursal pertenezca a la empresa indicada, para
+// evitar que se asigne por error/malicia una sucursal de otra empresa.
+async function sucursalPerteneceAEmpresa(sucursal_id, empresa_id) {
+  const { rows } = await pool.query(
+    'SELECT id FROM sucursales WHERE id = $1 AND empresa_id = $2',
+    [sucursal_id, empresa_id]
+  );
+  return rows.length > 0;
+}
+
+async function existeTelefono(telefono, empresa_id) {
+  const resultUsuarios = await pool.query(
+    'SELECT id FROM usuarios WHERE telefono = $1 AND empresa_id = $2',
+    [telefono, empresa_id]
+  );
   if (resultUsuarios.rows.length > 0) return true;
 
-  const resultClientes = await pool.query('SELECT id FROM clientes WHERE telefono = $1', [telefono]);
+  const resultClientes = await pool.query(
+    'SELECT id FROM clientes WHERE telefono = $1 AND empresa_id = $2',
+    [telefono, empresa_id]
+  );
   return resultClientes.rows.length > 0;
 }
 
 // -----------------------------------------------------------------
-// VALIDACIÓN GENÉRICA ANTI-ESCALAMIENTO DE PERMISOS
-// El backend NO conoce los nombres de los módulos. Solo compara:
-// por cada clave en "true" que se quiera asignar, el creador debe
-// tenerla también en "true" (o ser adminglobal / tener _total).
+// VALIDACIÓN GENÉRICA ANTI-ESCALAMIENTO DE PERMISOS (sin cambios,
+// es lógica pura de comparación de objetos, no toca BD).
 // -----------------------------------------------------------------
 function validarPermisosPermitidos(permisosCreador, permisosSolicitados = {}) {
   if (permisosCreador?._total === true) return true; // adminglobal
@@ -113,6 +131,16 @@ async function crearEmpleado({ nombre, telefono, usuario_login, password, rol_cl
     throw new Error('SUCURSAL_REQUERIDA');
   }
 
+  // Candado multi-tenant: la sucursal elegida DEBE pertenecer a la misma
+  // empresa del creador, sin excepción (ni adminglobal se salta esto,
+  // porque adminglobal también está acotado a su propia empresa).
+  if (sucursalFinal) {
+    const perteneceAEmpresa = await sucursalPerteneceAEmpresa(sucursalFinal, creador.empresa_id);
+    if (!perteneceAEmpresa) {
+      throw new Error('SUCURSAL_INVALIDA');
+    }
+  }
+
   // Validación anti-escalamiento de permisos
   const permisosValidados = validarPermisosPermitidos(creador.permisos, permisos || {});
   if (!permisosValidados) {
@@ -122,10 +150,10 @@ async function crearEmpleado({ nombre, telefono, usuario_login, password, rol_cl
   const passwordHash = await bcrypt.hash(password, 10);
 
   const { rows } = await pool.query(
-    `INSERT INTO usuarios (nombre, telefono, usuario_login, password_hash, rol_id, sucursal_id, foto_url, permisos)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-     RETURNING id, nombre, telefono, usuario_login, sucursal_id, foto_url, activo, creado_en, permisos`,
-    [nombre, telefono, usuario_login || null, passwordHash, rolObjetivo.id, sucursalFinal, foto_url || null, JSON.stringify(permisos || {})]
+    `INSERT INTO usuarios (nombre, telefono, usuario_login, password_hash, rol_id, sucursal_id, foto_url, permisos, empresa_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     RETURNING id, nombre, telefono, usuario_login, sucursal_id, foto_url, activo, creado_en, permisos, empresa_id`,
+    [nombre, telefono, usuario_login || null, passwordHash, rolObjetivo.id, sucursalFinal, foto_url || null, JSON.stringify(permisos || {}), creador.empresa_id]
   );
 
   return { ...rows[0], rol_clave };
@@ -135,7 +163,7 @@ async function crearEmpleado({ nombre, telefono, usuario_login, password, rol_cl
 // ACTUALIZAR EMPLEADO (datos básicos + permisos, nunca rol ni teléfono)
 // -----------------------------------------------------------------
 async function actualizarEmpleado(id, { nombre, usuario_login, sucursal_id, foto_url, permisos }, creador) {
-  const actual = await obtenerPorId(id);
+  const actual = await obtenerPorId(id, creador.empresa_id);
   if (!actual) return null;
 
   const esAdminGlobal = creador.rol === 'adminglobal' || creador.permisos?._total === true;
@@ -156,6 +184,14 @@ async function actualizarEmpleado(id, { nombre, usuario_login, sucursal_id, foto
     sucursalFinal = creador.sucursal_id;
   }
 
+  // Mismo candado multi-tenant que en crearEmpleado.
+  if (sucursalFinal) {
+    const perteneceAEmpresa = await sucursalPerteneceAEmpresa(sucursalFinal, creador.empresa_id);
+    if (!perteneceAEmpresa) {
+      throw new Error('SUCURSAL_INVALIDA');
+    }
+  }
+
   // Validación anti-escalamiento de permisos (si se están modificando)
   if (permisos) {
     const permisosValidados = validarPermisosPermitidos(creador.permisos, permisos);
@@ -169,15 +205,15 @@ async function actualizarEmpleado(id, { nombre, usuario_login, sucursal_id, foto
   const { rows } = await pool.query(
     `UPDATE usuarios
      SET nombre = $1, usuario_login = $2, sucursal_id = $3, foto_url = COALESCE($4, foto_url), permisos = $5
-     WHERE id = $6
+     WHERE id = $6 AND empresa_id = $7
      RETURNING id, nombre, telefono, usuario_login, sucursal_id, foto_url, activo, permisos`,
-    [nombre, usuario_login || null, sucursalFinal, foto_url || null, JSON.stringify(permisosFinales || {}), id]
+    [nombre, usuario_login || null, sucursalFinal, foto_url || null, JSON.stringify(permisosFinales || {}), id, creador.empresa_id]
   );
   return rows[0];
 }
 
 async function cambiarEstado(id, activo, creador) {
-  const actual = await obtenerPorId(id);
+  const actual = await obtenerPorId(id, creador.empresa_id);
   if (!actual) return null;
 
   const esAdminGlobal = creador.rol === 'adminglobal' || creador.permisos?._total === true;
@@ -186,15 +222,15 @@ async function cambiarEstado(id, activo, creador) {
   }
 
   const { rows } = await pool.query(
-    `UPDATE usuarios SET activo = $1 WHERE id = $2
+    `UPDATE usuarios SET activo = $1 WHERE id = $2 AND empresa_id = $3
      RETURNING id, nombre, telefono, activo`,
-    [activo, id]
+    [activo, id, creador.empresa_id]
   );
   return rows[0];
 }
 
 async function resetearPassword(id, nuevaPassword, creador) {
-  const actual = await obtenerPorId(id);
+  const actual = await obtenerPorId(id, creador.empresa_id);
   if (!actual) return null;
 
   const esAdminGlobal = creador.rol === 'adminglobal' || creador.permisos?._total === true;
@@ -203,14 +239,18 @@ async function resetearPassword(id, nuevaPassword, creador) {
   }
 
   const passwordHash = await bcrypt.hash(nuevaPassword, 10);
-  await pool.query('UPDATE usuarios SET password_hash = $1 WHERE id = $2', [passwordHash, id]);
+  await pool.query(
+    'UPDATE usuarios SET password_hash = $1 WHERE id = $2 AND empresa_id = $3',
+    [passwordHash, id, creador.empresa_id]
+  );
   return true;
 }
 
 async function establecerPin(usuario_id, pin, solicitante) {
   // Solo el propio empleado puede establecer/cambiar su PIN, o un
-  // admin/gerente con autoridad jerárquica sobre él.
-  const actual = await obtenerPorId(usuario_id);
+  // admin/gerente con autoridad jerárquica sobre él, SIEMPRE dentro
+  // de la misma empresa (obtenerPorId ya filtra por empresa_id).
+  const actual = await obtenerPorId(usuario_id, solicitante.empresa_id);
   if (!actual) throw new Error('USUARIO_NO_ENCONTRADO');
 
   const esElMismo = Number(usuario_id) === Number(solicitante.id);
@@ -226,10 +266,18 @@ async function establecerPin(usuario_id, pin, solicitante) {
   }
 
   const pinHash = await bcrypt.hash(pin, 10);
-  await pool.query('UPDATE usuarios SET pin_hash = $1 WHERE id = $2', [pinHash, usuario_id]);
+  await pool.query(
+    'UPDATE usuarios SET pin_hash = $1 WHERE id = $2 AND empresa_id = $3',
+    [pinHash, usuario_id, solicitante.empresa_id]
+  );
   return true;
 }
 
+// ⚠️ NOTA: validarPin no recibe empresa_id porque su(s) llamador(es) reales
+// viven en el módulo de Asistencia (asistencia.controller.js / huellas),
+// que AÚN NO hemos auditado en esta migración (está en pausa según tu
+// decisión explícita). Cuando retomemos Asistencia, hay que revisar sus
+// llamadas y agregar el filtro de empresa_id ahí también.
 async function validarPin(usuario_id, pin) {
   const { rows } = await pool.query('SELECT pin_hash FROM usuarios WHERE id = $1', [usuario_id]);
   if (rows.length === 0 || !rows[0].pin_hash) return false;

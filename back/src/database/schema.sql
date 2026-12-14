@@ -408,3 +408,226 @@ CREATE TABLE IF NOT EXISTS bloqueos_agenda (
 );
 
 CREATE INDEX IF NOT EXISTS idx_bloqueos_usuario_fecha ON bloqueos_agenda(usuario_id, fecha_hora_inicio);
+
+-- =====================================================================
+-- BLOQUE 14: MULTI-TENANT (EMPRESAS) — empresa_id en TODAS las tablas
+-- operativas. "roles" se queda GLOBAL del sistema (catálogo conceptual
+-- compartido: adminglobal/admin/gerente/jefe/barbero), nunca por empresa.
+-- Todo idempotente: si ya corrió antes, no rompe nada.
+-- =====================================================================
+
+-- ---------------------------------------------------------------------
+-- 14.1 TABLA EMPRESAS (el "tenant" real del sistema)
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS empresas (
+    id          SERIAL PRIMARY KEY,
+    slug        VARCHAR(50) UNIQUE NOT NULL,
+    nombre      VARCHAR(150) NOT NULL,
+    activo      BOOLEAN NOT NULL DEFAULT true,
+    created_at  TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+-- Sembramos la primera empresa real: Bragga Barber.
+-- ON CONFLICT evita duplicarla si este bloque se vuelve a correr.
+INSERT INTO empresas (slug, nombre)
+VALUES ('braggabarber', 'Bragga Barber')
+ON CONFLICT (slug) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- 14.2 AGREGAR empresa_id A TODAS LAS TABLAS OPERATIVAS
+-- (roles queda fuera INTENCIONALMENTE: es catálogo global del sistema)
+-- ---------------------------------------------------------------------
+ALTER TABLE usuarios                 ADD COLUMN IF NOT EXISTS empresa_id INTEGER REFERENCES empresas(id);
+ALTER TABLE sucursales               ADD COLUMN IF NOT EXISTS empresa_id INTEGER REFERENCES empresas(id);
+ALTER TABLE configuracion            ADD COLUMN IF NOT EXISTS empresa_id INTEGER REFERENCES empresas(id);
+ALTER TABLE horarios_empleados       ADD COLUMN IF NOT EXISTS empresa_id INTEGER REFERENCES empresas(id);
+ALTER TABLE clientes                 ADD COLUMN IF NOT EXISTS empresa_id INTEGER REFERENCES empresas(id);
+
+ALTER TABLE configuracion_asistencia ADD COLUMN IF NOT EXISTS empresa_id INTEGER REFERENCES empresas(id);
+ALTER TABLE estaciones_checado       ADD COLUMN IF NOT EXISTS empresa_id INTEGER REFERENCES empresas(id);
+ALTER TABLE dispositivos_vinculados  ADD COLUMN IF NOT EXISTS empresa_id INTEGER REFERENCES empresas(id);
+ALTER TABLE asistencias              ADD COLUMN IF NOT EXISTS empresa_id INTEGER REFERENCES empresas(id);
+
+ALTER TABLE servicios                ADD COLUMN IF NOT EXISTS empresa_id INTEGER REFERENCES empresas(id);
+ALTER TABLE productos                ADD COLUMN IF NOT EXISTS empresa_id INTEGER REFERENCES empresas(id);
+ALTER TABLE citas                    ADD COLUMN IF NOT EXISTS empresa_id INTEGER REFERENCES empresas(id);
+ALTER TABLE pedidos                  ADD COLUMN IF NOT EXISTS empresa_id INTEGER REFERENCES empresas(id);
+ALTER TABLE pedidos_detalle          ADD COLUMN IF NOT EXISTS empresa_id INTEGER REFERENCES empresas(id);
+ALTER TABLE bloqueos_agenda          ADD COLUMN IF NOT EXISTS empresa_id INTEGER REFERENCES empresas(id);
+
+-- ---------------------------------------------------------------------
+-- 14.3 BACKFILL: asignar la empresa_id de Bragga Barber a TODAS las
+-- filas que ya existían (hoy solo hay 1 empresa, así que es seguro
+-- aplicar esto a ciegas con WHERE empresa_id IS NULL en cada tabla).
+-- ---------------------------------------------------------------------
+DO $$
+DECLARE
+  id_bragga INTEGER;
+BEGIN
+  SELECT id INTO id_bragga FROM empresas WHERE slug = 'braggabarber';
+
+  UPDATE usuarios                 SET empresa_id = id_bragga WHERE empresa_id IS NULL;
+  UPDATE sucursales               SET empresa_id = id_bragga WHERE empresa_id IS NULL;
+  UPDATE configuracion             SET empresa_id = id_bragga WHERE empresa_id IS NULL;
+  UPDATE horarios_empleados       SET empresa_id = id_bragga WHERE empresa_id IS NULL;
+  UPDATE clientes                 SET empresa_id = id_bragga WHERE empresa_id IS NULL;
+
+  UPDATE configuracion_asistencia SET empresa_id = id_bragga WHERE empresa_id IS NULL;
+  UPDATE estaciones_checado       SET empresa_id = id_bragga WHERE empresa_id IS NULL;
+  UPDATE dispositivos_vinculados  SET empresa_id = id_bragga WHERE empresa_id IS NULL;
+  UPDATE asistencias              SET empresa_id = id_bragga WHERE empresa_id IS NULL;
+
+  UPDATE servicios                SET empresa_id = id_bragga WHERE empresa_id IS NULL;
+  UPDATE productos                SET empresa_id = id_bragga WHERE empresa_id IS NULL;
+  UPDATE citas                    SET empresa_id = id_bragga WHERE empresa_id IS NULL;
+  UPDATE pedidos                  SET empresa_id = id_bragga WHERE empresa_id IS NULL;
+  UPDATE pedidos_detalle          SET empresa_id = id_bragga WHERE empresa_id IS NULL;
+  UPDATE bloqueos_agenda          SET empresa_id = id_bragga WHERE empresa_id IS NULL;
+END $$;
+
+-- ---------------------------------------------------------------------
+-- 14.4 RESTRICCIONES UNIQUE: de globales a compuestas con empresa_id.
+-- Se eliminan las UNIQUE viejas (si existen con su nombre por defecto
+-- de Postgres) y se crean las nuevas compuestas.
+-- ---------------------------------------------------------------------
+
+-- usuarios.telefono: hoy es UNIQUE global (ver Bloque 4). Pasa a
+-- UNIQUE(telefono, empresa_id).
+ALTER TABLE usuarios DROP CONSTRAINT IF EXISTS usuarios_telefono_key;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_usuarios_telefono_empresa
+    ON usuarios (telefono, empresa_id);
+
+-- usuarios.usuario_login: hoy es UNIQUE global. Pasa a compuesta.
+ALTER TABLE usuarios DROP CONSTRAINT IF EXISTS usuarios_usuario_login_key;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_usuarios_login_empresa
+    ON usuarios (usuario_login, empresa_id);
+
+-- clientes.telefono: hoy es UNIQUE global. Pasa a compuesta.
+ALTER TABLE clientes DROP CONSTRAINT IF EXISTS clientes_telefono_key;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_clientes_telefono_empresa
+    ON clientes (telefono, empresa_id);
+
+
+-- =====================================================================
+-- BLOQUE 15: PARCHE — dispositivos_vinculados.idx_dispositivo_unico_activo
+-- se nos pasó en la ronda de conversión de UNIQUE globales a compuestas.
+-- Un dispositivo físico vinculado en la Empresa A NO debe bloquear que
+-- ese mismo dispositivo se use en la Empresa B (son negocios distintos).
+-- =====================================================================
+DROP INDEX IF EXISTS idx_dispositivo_unico_activo;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_dispositivo_unico_activo_empresa
+    ON dispositivos_vinculados (tipo_vinculo, identificador_dispositivo, empresa_id)
+    WHERE activo = TRUE;
+
+-- =====================================================================
+-- BLOQUE 16: CREDENCIALES ENCRIPTADAS POR EMPRESA
+-- Tabla genérica para cualquier proveedor externo (Cloudinary, VAPID
+-- Push, WhatsApp Meta Cloud API, y futuros). El valor real NUNCA se
+-- guarda en texto plano, siempre cifrado con AES-256-GCM usando una
+-- master key que vive SOLO en el .env del backend (CREDENCIALES_MASTER_KEY).
+-- Solo adminglobal de cada empresa puede leer/escribir esta tabla.
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS credenciales_empresa (
+    id              SERIAL PRIMARY KEY,
+    empresa_id      INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+    proveedor       VARCHAR(50) NOT NULL,   -- 'cloudinary' | 'push_vapid' | 'whatsapp_meta'
+    clave           VARCHAR(100) NOT NULL,  -- 'cloud_name' | 'api_key' | 'public_key' | 'access_token' ...
+    valor_cifrado   TEXT NOT NULL,          -- dato real cifrado (AES-256-GCM)
+    iv              VARCHAR(32) NOT NULL,   -- vector de inicialización (hex)
+    auth_tag        VARCHAR(32) NOT NULL,   -- tag de autenticación GCM (hex)
+    actualizado_en  TIMESTAMP NOT NULL DEFAULT NOW(),
+    UNIQUE(empresa_id, proveedor, clave)
+);
+
+CREATE INDEX IF NOT EXISTS idx_credenciales_empresa_proveedor
+    ON credenciales_empresa(empresa_id, proveedor);
+
+-- =====================================================================
+-- BLOQUE 17: ZONA HORARIA, REPROGRAMACIÓN DE CITAS Y WHATSAPP (Baileys)
+-- =====================================================================
+
+-- 17.1 Zona horaria: obligatoria por empresa, opcional por sucursal
+-- (NULL en sucursal = hereda la de la empresa).
+ALTER TABLE empresas   ADD COLUMN IF NOT EXISTS zona_horaria VARCHAR(60) NOT NULL DEFAULT 'America/Mazatlan';
+ALTER TABLE sucursales ADD COLUMN IF NOT EXISTS zona_horaria VARCHAR(60);
+
+-- 17.2 Citas: control de recordatorio y de reprogramaciones.
+-- fecha_hora_inicio/fin siguen siendo "hora local de la sucursal".
+ALTER TABLE citas ADD COLUMN IF NOT EXISTS recordatorio_enviado_en TIMESTAMP;
+ALTER TABLE citas ADD COLUMN IF NOT EXISTS reprogramada_en TIMESTAMP;
+ALTER TABLE citas ADD COLUMN IF NOT EXISTS reprogramaciones INTEGER NOT NULL DEFAULT 0;
+
+CREATE INDEX IF NOT EXISTS idx_citas_empresa_sucursal_fecha
+    ON citas(empresa_id, sucursal_id, fecha_hora_inicio);
+
+CREATE INDEX IF NOT EXISTS idx_citas_recordatorio_pendiente
+    ON citas(empresa_id, sucursal_id, fecha_hora_inicio)
+    WHERE recordatorio_enviado_en IS NULL AND estado IN ('pendiente', 'confirmada');
+
+-- 17.3 Sesión de WhatsApp (llaves de Baileys) cifrada con AES-256-GCM.
+-- clave_sesion: 'empresa_1' o 'empresa_1_sucursal_3'.
+CREATE TABLE IF NOT EXISTS whatsapp_sesiones (
+    id              SERIAL PRIMARY KEY,
+    empresa_id      INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+    sucursal_id     INTEGER REFERENCES sucursales(id) ON DELETE CASCADE,
+    clave_sesion    VARCHAR(60)  NOT NULL,
+    tipo_dato       VARCHAR(255) NOT NULL,
+    valor_cifrado   TEXT NOT NULL,
+    iv              VARCHAR(64) NOT NULL,
+    auth_tag        VARCHAR(64) NOT NULL,
+    actualizado_en  TIMESTAMP NOT NULL DEFAULT NOW(),
+    UNIQUE (empresa_id, clave_sesion, tipo_dato)
+);
+
+CREATE INDEX IF NOT EXISTS idx_wa_sesiones_empresa ON whatsapp_sesiones(empresa_id, clave_sesion);
+
+-- 17.4 Estado de cada conexión (para restaurar al reiniciar el servidor).
+CREATE TABLE IF NOT EXISTS whatsapp_conexiones (
+    id              SERIAL PRIMARY KEY,
+    empresa_id      INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+    sucursal_id     INTEGER REFERENCES sucursales(id) ON DELETE CASCADE,
+    clave_sesion    VARCHAR(60) NOT NULL,
+    estado          VARCHAR(20) NOT NULL DEFAULT 'desconectado',
+    numero          VARCHAR(20),
+    vinculado       BOOLEAN NOT NULL DEFAULT FALSE,
+    ultimo_error    TEXT,
+    actualizado_en  TIMESTAMP NOT NULL DEFAULT NOW(),
+    UNIQUE (empresa_id, clave_sesion)
+);
+
+-- 17.5 Configuración de avisos. Fila con sucursal_id NULL = empresa.
+-- En la fila de sucursal, cualquier columna NULL = hereda de la empresa.
+CREATE TABLE IF NOT EXISTS whatsapp_config (
+    id                    SERIAL PRIMARY KEY,
+    empresa_id            INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+    sucursal_id           INTEGER REFERENCES sucursales(id) ON DELETE CASCADE,
+    activo                BOOLEAN,
+    lada                  VARCHAR(5),
+    recordatorio_minutos  INTEGER,
+    eventos               JSONB,
+    destinatarios         JSONB,
+    plantillas            JSONB,
+    actualizado_en        TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_config_empresa
+    ON whatsapp_config(empresa_id) WHERE sucursal_id IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_config_sucursal
+    ON whatsapp_config(empresa_id, sucursal_id) WHERE sucursal_id IS NOT NULL;
+
+-- 17.6 Bitácora de envíos (teléfono enmascarado).
+CREATE TABLE IF NOT EXISTS whatsapp_envios (
+    id            SERIAL PRIMARY KEY,
+    empresa_id    INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+    sucursal_id   INTEGER REFERENCES sucursales(id) ON DELETE SET NULL,
+    cita_id       INTEGER REFERENCES citas(id) ON DELETE SET NULL,
+    evento        VARCHAR(30) NOT NULL,
+    destinatario  VARCHAR(20) NOT NULL,
+    telefono      VARCHAR(20),
+    estado        VARCHAR(20) NOT NULL,
+    error         TEXT,
+    creado_en     TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_wa_envios_empresa_fecha ON whatsapp_envios(empresa_id, creado_en DESC);

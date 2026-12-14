@@ -23,7 +23,10 @@ async function crearPedido(req, res) {
       }
     }
 
-    const pedido = await pedidosService.crearPedido({ sucursal_id, cliente_id, items, creado_por_usuario_id });
+    const pedido = await pedidosService.crearPedido({
+      sucursal_id, cliente_id, items, creado_por_usuario_id,
+      empresa_id: req.usuario.empresa_id,
+    });
 
     getIO().emit('pedido:nuevo', pedido);
 
@@ -42,7 +45,7 @@ async function listarMisPedidos(req, res) {
     if (!esCliente(req)) {
       return res.status(403).json({ error: 'Esta sección es exclusiva de clientes.' });
     }
-    const pedidos = await pedidosService.listarPedidosPorCliente(req.usuario.id);
+    const pedidos = await pedidosService.listarPedidosPorCliente(req.usuario.id, req.usuario.empresa_id);
     res.json({ pedidos });
   } catch (error) {
     console.error('Error al listar mis pedidos:', error.message);
@@ -60,7 +63,7 @@ async function listarPedidosPorSucursal(req, res) {
     }
     const { sucursal_id } = req.params;
     const { estado } = req.query;
-    const pedidos = await pedidosService.listarPedidosPorSucursal(sucursal_id, estado);
+    const pedidos = await pedidosService.listarPedidosPorSucursal(sucursal_id, req.usuario.empresa_id, estado);
     res.json({ pedidos });
   } catch (error) {
     console.error('Error al listar pedidos de sucursal:', error.message);
@@ -77,7 +80,7 @@ async function cambiarEstadoPedido(req, res) {
 
     if (esCliente(req)) {
       // El cliente solo puede cancelar su propio pedido, y solo si sigue pendiente
-      const pedido = await pedidosService.obtenerPedidoPorId(req.params.id);
+      const pedido = await pedidosService.obtenerPedidoPorId(req.params.id, req.usuario.empresa_id);
       if (!pedido || pedido.cliente_id !== req.usuario.id) {
         return res.status(403).json({ error: 'No tienes permiso sobre este pedido.' });
       }
@@ -86,7 +89,7 @@ async function cambiarEstadoPedido(req, res) {
       }
     }
 
-    const pedido = await pedidosService.cambiarEstadoPedido(req.params.id, estado);
+    const pedido = await pedidosService.cambiarEstadoPedido(req.params.id, req.usuario.empresa_id, estado);
     getIO().emit('pedido:actualizado', pedido);
     res.json({ pedido });
   } catch (error) {

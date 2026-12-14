@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:braggabarber": "node scripts/set-cliente.js braggabarber && vite",
     "build": "vite build",
+    "build:braggabarber": "node scripts/set-cliente.js braggabarber && vite build",
     "lint": "oxlint",
     "preview": "vite preview"
   },

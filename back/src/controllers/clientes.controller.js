@@ -4,10 +4,23 @@ const generarToken = require('../utils/generarToken');
 
 async function registrar(req, res) {
   try {
-    const { nombre, telefono, correo, password, fecha_nacimiento } = req.body;
-    const cliente = await clientesService.registrarCliente({ nombre, telefono, correo, password, fecha_nacimiento });
+    if (!req.empresa_id) {
+      return res.status(400).json({ error: 'No se pudo identificar la empresa de la solicitud.' });
+    }
 
-    const token = generarToken({ id: cliente.id, tipo: 'cliente', nombre: cliente.nombre });
+    const { nombre, telefono, correo, password, fecha_nacimiento } = req.body;
+    const cliente = await clientesService.registrarCliente({
+      nombre, telefono, correo, password, fecha_nacimiento,
+      empresa_id: req.empresa_id,
+    });
+
+    const token = generarToken({
+      id: cliente.id,
+      tipo: 'cliente',
+      rol: 'cliente',
+      nombre: cliente.nombre,
+      empresa_id: cliente.empresa_id,
+    });
 
     res.status(201).json({ cliente, token });
   } catch (error) {
@@ -22,8 +35,11 @@ async function login(req, res) {
     if (!telefono || !password) {
       return res.status(400).json({ error: 'Teléfono y contraseña son obligatorios.' });
     }
+    if (!req.empresa_id) {
+      return res.status(400).json({ error: 'No se pudo identificar la empresa de la solicitud.' });
+    }
 
-    const cliente = await clientesService.obtenerClientePorTelefono(telefono);
+    const cliente = await clientesService.obtenerClientePorTelefono(telefono, req.empresa_id);
     if (!cliente || !cliente.activo) {
       return res.status(401).json({ error: 'Teléfono o contraseña incorrectos.' });
     }
@@ -33,7 +49,13 @@ async function login(req, res) {
       return res.status(401).json({ error: 'Teléfono o contraseña incorrectos.' });
     }
 
-    const token = generarToken({ id: cliente.id, tipo: 'cliente', nombre: cliente.nombre });
+    const token = generarToken({
+      id: cliente.id,
+      tipo: 'cliente',
+      rol: 'cliente',
+      nombre: cliente.nombre,
+      empresa_id: cliente.empresa_id,
+    });
 
     res.json({
       token,
@@ -43,6 +65,7 @@ async function login(req, res) {
         telefono: cliente.telefono,
         correo: cliente.correo,
         puntos: cliente.puntos,
+        empresa_id: cliente.empresa_id,
       },
     });
   } catch (error) {
@@ -53,7 +76,7 @@ async function login(req, res) {
 
 async function obtenerPerfil(req, res) {
   try {
-    const cliente = await clientesService.obtenerClientePorId(req.usuario.id);
+    const cliente = await clientesService.obtenerClientePorId(req.usuario.id, req.usuario.empresa_id);
     if (!cliente) return res.status(404).json({ error: 'Cliente no encontrado.' });
     res.json({ cliente });
   } catch (error) {
@@ -65,7 +88,7 @@ async function obtenerPerfil(req, res) {
 async function actualizarPerfil(req, res) {
   try {
     const { nombre, correo } = req.body;
-    const cliente = await clientesService.actualizarPerfil(req.usuario.id, { nombre, correo });
+    const cliente = await clientesService.actualizarPerfil(req.usuario.id, req.usuario.empresa_id, { nombre, correo });
     res.json({ cliente });
   } catch (error) {
     console.error('Error al actualizar perfil:', error.message);
@@ -76,7 +99,7 @@ async function actualizarPerfil(req, res) {
 async function cambiarPassword(req, res) {
   try {
     const { passwordActual, passwordNueva } = req.body;
-    await clientesService.cambiarPassword(req.usuario.id, passwordActual, passwordNueva);
+    await clientesService.cambiarPassword(req.usuario.id, req.usuario.empresa_id, passwordActual, passwordNueva);
     res.json({ mensaje: 'Contraseña actualizada correctamente.' });
   } catch (error) {
     console.error('Error al cambiar contraseña:', error.message);

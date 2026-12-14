@@ -11,6 +11,7 @@ import Personal from './components/admin/Personal';
 import Asistencia from './components/admin/Asistencia';
 import Catalogo from './components/admin/Catalogo';
 import AgendaAdmin from './components/admin/AgendaAdmin';
+import Credenciales from './components/admin/Credenciales';
 import Proximamente from './components/shared/Proximamente';
 import HomePublico from './components/cliente/HomePublico';
 import PerfilCliente from './components/cliente/PerfilCliente';
@@ -37,6 +38,7 @@ const ROLES_ADMIN_PANEL = ['adminglobal', 'admin', 'gerente'];
 const ROLES_SELECCIONAR_PANEL = ['admin', 'gerente'];
 const ROLES_AGENDA_EMPLEADO = ['admin', 'gerente', 'jefe', 'barbero'];
 const ROLES_CLIENTE = ['cliente'];
+const ROLES_ADMIN_GLOBAL_SOLO = ['adminglobal'];
 
 function App() {
   return (
@@ -163,6 +165,17 @@ function App() {
                 element={
                   <RutaProtegida rolesPermitidos={ROLES_ADMIN_PANEL} moduloRequerido="configuracion">
                     <Proximamente titulo="Configuración" />
+                  </RutaProtegida>
+                }
+              />
+
+              {/* Credenciales: EXCLUSIVO de adminglobal, sin pasar por el
+                  sistema de permisos normal (ni "admin" con _total la ve). */}
+              <Route
+                path="credenciales"
+                element={
+                  <RutaProtegida rolesPermitidos={ROLES_ADMIN_GLOBAL_SOLO}>
+                    <Credenciales />
                   </RutaProtegida>
                 }
               />
